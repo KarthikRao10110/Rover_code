@@ -87,6 +87,36 @@ def _music_ready(card):
     return False, cards[0]
 
 
+def call_mode(timeout=4.0, log=print):
+    """Switch the Bluetooth speaker back to call mode (HFP), where its mic works, and wait for
+    the mic. WirePlumber is supposed to do this when a recording opens, but after a short phrase
+    it sometimes doesn't: the speaker stays in music mode and the mic only delivers silence
+    (Lyra then hears nothing at all). Safe to call repeatedly; returns True when the mic is there."""
+    if not (config.BT_AUDIO_MAC and getattr(config, "BT_MUSIC_WHILE_SPEAKING", False)):
+        return True
+    with _mode_lock:
+        try:
+            card = _card()
+            cards = [c for c in _pactl_json("list", "cards") if c.get("name") == card]
+            if not cards:
+                return False                      # speaker not connected
+            if cards[0].get("active_profile", "").startswith("headset") and bt_mic_present():
+                return True
+            name = next((p for p in cards[0].get("profiles", {}) if p.startswith("headset-head-unit")), None)
+            if not name:
+                return False
+            subprocess.run(["pactl", "set-card-profile", card, name], capture_output=True, timeout=5)
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                if bt_mic_present():
+                    return True
+                time.sleep(0.05)
+            log("[audio] speaker didn't switch back to call mode in time")
+        except Exception as e:
+            log(f"[audio] call mode switch failed: {e}")
+        return False
+
+
 def music_mode(timeout=4.0, log=print):
     """Switch the Bluetooth speaker to music mode (A2DP) and wait until it's ready.
     Call it only while the mic is closed. Safe to call repeatedly; returns True when ready."""

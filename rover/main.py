@@ -143,7 +143,7 @@ def main():
 
             # Music mode: the mic is CLOSED while talking, so the speaker can switch to A2DP
             # (louder, clearer). Reopening the mic afterwards switches it back to call mode.
-            from .audio import music_mode
+            from .audio import music_mode, call_mode
             music = bool(config.BT_AUDIO_MAC and config.BT_MUSIC_WHILE_SPEAKING)
             listener.close_when_muted = music
             if music:
@@ -158,8 +158,12 @@ def main():
                         threading.Thread(target=lambda: (time.sleep(0.15), music_mode(log=log)),
                                          name="music-mode", daemon=True).start()
                 else:
-                    unmute_timer[0] = threading.Timer(config.POST_SPEECH_MUTE_S,
-                                                      lambda: setattr(listener, "muted", False))
+                    def unmute():
+                        if music:
+                            call_mode(log=log)   # don't rely on WirePlumber: switch back ourselves
+                        if not speaker.speaking():
+                            listener.muted = False
+                    unmute_timer[0] = threading.Timer(config.POST_SPEECH_MUTE_S, unmute)
                     unmute_timer[0].start()
             speaker.on_state = on_speaking
 
@@ -175,6 +179,8 @@ def main():
                     except Exception as e:  # BT dropped / mic unplugged: reconnect and retry
                         log(f"[mic] {e}")
                         state.info = "mic disconnected - reconnecting..."
+                        if music:
+                            call_mode(log=log)
                         if ensure_bt(log):
                             state.info = ""
                         else:

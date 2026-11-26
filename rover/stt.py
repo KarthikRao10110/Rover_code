@@ -95,6 +95,7 @@ def mic_chunks(target=None, silent_timeout=3.0, paused=None, grace=4.0):
             if p is None:
                 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 deadline = time.monotonic() + silent_timeout + grace
+                live_by = time.monotonic() + silent_timeout + grace   # real (non-zero) audio by then
             fd = p.stdout.fileno()
             buf = b""
             while len(buf) < nbytes:
@@ -112,6 +113,11 @@ def mic_chunks(target=None, silent_timeout=3.0, paused=None, grace=4.0):
                 deadline = time.monotonic() + silent_timeout
             if len(buf) < nbytes:
                 continue                          # paused mid-read: drop the partial chunk
+            if buf.count(0) != len(buf):
+                live_by = time.monotonic() + silent_timeout   # a real mic always has a little noise
+            elif time.monotonic() > live_by:
+                raise RuntimeError(f"microphone sends only silence for {silent_timeout:.0f} s "
+                                   "(Bluetooth speaker stuck in music mode?)")
             yield np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
     finally:
         close()
