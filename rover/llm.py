@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Warmed-up prompt caches are saved here, so a restart restores them in seconds instead of
 # re-processing every system prompt (which took most of the 1-2 min startup).
 KV_CACHE_DIR = os.path.join(ROOT, "logs", "kv-cache")
+CACHE_FORMAT = "swa-full,no-think"   # part of the saved-cache key: change it when server flags change
 
 
 def server_cmd(cfg):
@@ -29,6 +30,10 @@ def server_cmd(cfg):
         "-np", str(cfg.get("slots", 1)),  # slots each keep their own cached prompt prefix
         "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0",   # 8-bit KV cache: half the RAM
         "--reasoning-budget", "0",  # no hidden "thinking" tokens: answers start right away
+        # LFM3 uses sliding-window attention (256 tokens). Without a full-size SWA cache the server
+        # can only resume from a checkpoint >256 tokens before the end, so every reply re-read
+        # ~500 tokens (~10 s on a Pi 5). With it, only the new message is read (<1 s).
+        "--swa-full",
         "--slot-save-path", KV_CACHE_DIR,  # warm-up caches saved to / restored from disk
     ]
 
@@ -167,6 +172,9 @@ class ChatClient:
             "top_p": 0.8,
             "top_k": 20,
             "max_tokens": max_tokens,
+            # the template then ends the prompt with "<think></think>", exactly how the reply is
+            # written back into the history next turn, so the cached prompt stays reusable
+            "chat_template_kwargs": {"enable_thinking": False},
         }
         if tools:
             body["tools"] = tools
@@ -233,7 +241,7 @@ class ChatClient:
         """Like warm_up, but restore the slot's cache from disk when the exact same model, prompt
         and tools were warmed up before; otherwise warm up and save it for next time.
         Returns "restored" or "warmed"."""
-        key = hashlib.sha1(json.dumps([os.path.basename(model), system_prompt, tools],
+        key = hashlib.sha1(json.dumps([os.path.basename(model), system_prompt, tools, CACHE_FORMAT],
                                       sort_keys=True).encode()).hexdigest()[:16]
         name = f"slot{slot}-{key}.bin"
         path = os.path.join(KV_CACHE_DIR, name)

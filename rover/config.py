@@ -118,7 +118,7 @@ ROBOT_NAME = "Lyra"                # each robot sets its own in rover/local_conf
 # person needs no wake word.) Start with --no-wake-word to answer everything.
 WAKE_WORD = True
 WAKE_WORDS = None                  # None = the robot's name + common mishearings of it
-WAKE_WINDOW_S = 20
+WAKE_WINDOW_S = 45
 
 # --- Audio device -------------------------------------------------------------------
 # Bluetooth speaker+mic to keep connected (None = use whatever PipeWire defaults to).
@@ -174,7 +174,7 @@ if STOP_CM_TURN is None:
     STOP_CM_TURN = {"left": {n: OBSTACLE_STOP_CM for n in ULTRASONIC if -90 < _angle(n) < 0},
                     "right": {n: OBSTACLE_STOP_CM for n in ULTRASONIC if 0 < _angle(n) < 90}}
 # speech-recognition slips of each name (not real words/names, so they can't trigger by accident)
-MISHEARD_NAMES = {"lyra": ["lira", "laira", "leira", "lyre", "lyrah"],
+MISHEARD_NAMES = {"lyra": ["lira", "laira", "leira", "lyre", "lyrah", "lera", "leera", "lyla"],
                   "nova": ["novah", "noha", "nohva", "nowa", "nowva", "nava", "novva", "nouva", "knova"],
                   "rover": ["rovers", "rova", "rober"]}
 # when the OTHER robot is named in "debate <name>" a looser match is fine (the word "debate" is

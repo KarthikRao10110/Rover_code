@@ -354,6 +354,7 @@ class Agent:
         self._pending = ""                   # unfinished phrase waiting for its continuation
         self._pending_timer = None
         self._pending_lock = threading.Lock()
+        self._queued = ""                    # said while busy: answered as soon as the turn ends
         self._awake_until = 0.0
         self._setup = None                   # debate being set up: asking for / confirming the topic
         self.on_shutdown = None              # set by main.py: closes the whole app
@@ -478,7 +479,10 @@ class Agent:
         if self.robot_debate.active:
             return                      # the other robot talking, or the audience: not for us
         if self.busy():
-            self.log(f"[ignored, still answering] {text}")
+            # don't throw it away: keep the latest thing said and answer it when the turn ends
+            with self._pending_lock:
+                self._queued = text
+            self.log(f"[queued, still answering] {text}")
             return
         # The VAD can split a sentence when you pause to think. If the phrase doesn't look
         # finished, hold it briefly and join it with whatever comes next.
@@ -512,6 +516,8 @@ class Agent:
         self.llm.cancel()
         self.speaker.cancel()
         self._setup = None                  # "stop" also drops a half-set-up debate
+        with self._pending_lock:
+            self._queued = ""
         if self.robot_debate.active:
             self.robot_debate.stop(notify_peer=True)
         while not self.inbox.empty():
@@ -533,6 +539,7 @@ class Agent:
                 continue
             if not self.awake() and not RE_WAKE.search(text):
                 self.log(f"[ignored, no wake word] {text}")
+                self.state.hint = f'I heard you. Say "{config.ROBOT_NAME}" first, then ask again'
                 continue
             self.state.user_text = text
             self._interrupt.clear()
@@ -547,6 +554,20 @@ class Agent:
                 self._awake_until = time.monotonic() + config.WAKE_WINDOW_S
                 self._busy.clear()
                 self._update_hint()
+                self._after_turn()
+
+    def _after_turn(self):
+        """Drop old turns now (not when the next question arrives) and let the model read the
+        history in the background while the user is still thinking or talking."""
+        if self._interrupt.is_set():
+            return
+        self._trim_history(end_of_turn=True)
+        with self._pending_lock:
+            queued, self._queued = self._queued, ""
+        if queued:
+            self.inbox.put(queued)          # answer it now; it reads the history itself
+        else:
+            self._prefill()
 
     def turn(self, text):
         st = self.state
@@ -774,13 +795,11 @@ class Agent:
                 for i, (n, a) in zip(ids, calls)]})
             self.history += [{"role": "tool", "tool_call_id": i, "content": r} for i, r in zip(ids, results)]
         self.history.append({"role": "assistant", "content": " ".join(done) or "Done."})
-        self._trim_history()
-        self._prefill()
 
     def _prefill(self):
         """Let the model read the new history now, while nobody is waiting, so the next real
         reply doesn't have to (prompt reading is the slow part on a Pi)."""
-        if self.state.mode != "normal":
+        if self.state.mode != "normal" or self.robot_debate.active or not self.history:
             return
         messages = [{"role": "system", "content": self.system_prompt()}] + list(self.history)
 
@@ -955,10 +974,15 @@ class Agent:
         self.history = convo + [{"role": "assistant", "content": "Done."}]
         self._trim_history()
 
-    def _trim_history(self):
-        """Keep the last HISTORY_TURNS exchanges (a user message and everything after it)."""
+    def _trim_history(self, end_of_turn=False):
+        """Keep at most HISTORY_TURNS exchanges (a user message and everything after it).
+        Dropping old turns changes everything after the system prompt, so the model has to re-read
+        the whole history (~10 s on a Pi). So at the end of a turn, once the limit is reached, drop
+        half at once (re-read once every few turns instead of every turn), then prefill it."""
         starts = [i for i, h in enumerate(self.history) if h["role"] == "user"]
-        if len(starts) > config.HISTORY_TURNS:
+        if end_of_turn and len(starts) >= config.HISTORY_TURNS:
+            self.history = self.history[starts[-max(1, config.HISTORY_TURNS // 2)]:]
+        elif len(starts) > config.HISTORY_TURNS:
             self.history = self.history[starts[-config.HISTORY_TURNS]:]
 
     # ---- tools ---------------------------------------------------------------------
