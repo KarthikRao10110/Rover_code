@@ -36,11 +36,18 @@ ULTRASONIC = {
     "rear": (24, 25),
 }
 
+# --- Full power -----------------------------------------------------------------
+# True = the motors always get 100% PWM duty whenever they run: voice moves, LLM moves,
+# turns, near obstacles, and teleop (the 1..9 / [ ] speed keys are ignored). Needed to move
+# with weight on board. Set False (here or in a robot's local_config.py) to use the speed
+# settings below again. Obstacle STOPS still work either way; only the slow-down is gone.
+FULL_POWER = True
+
 # --- Teleop -----------------------------------------------------------------
-DEFAULT_SPEED = 0.6        # speed limit for normal driving (0..1)
+DEFAULT_SPEED = 1.0        # speed limit for normal driving (0..1)
 BOOST_SPEED = 1.0          # speed while boost is held
-TURN_GAIN_MOVING = 0.5     # how hard to turn while driving forward/back
-TURN_GAIN_SPIN = 0.8       # speed when spinning in place
+TURN_GAIN_MOVING = 0.5     # how hard to turn while driving forward/back (outer side stays at full)
+TURN_GAIN_SPIN = 1.0       # speed when spinning in place
 STICK_DEADZONE = 0.12
 KEY_DEADMAN_SEC = 0.6      # held key with no repeat events for this long -> treat as released
 CONTROL_HZ = 50
@@ -69,9 +76,9 @@ STOP_CM_TURN = None
 # measure metres; spin 1 s at speed 1.0 and measure degrees.
 METRES_PER_SEC_AT_FULL = 0.5
 DEGREES_PER_SEC_AT_FULL = 180.0
-AUTO_DEFAULT_SPEED = 0.6
-AUTO_MIN_SPEED = 0.35               # used near obstacles (SLOW_ZONE_CM)
-AUTO_MAX_SPEED = 0.8
+AUTO_DEFAULT_SPEED = 1.0
+AUTO_MIN_SPEED = 1.0                # used near obstacles (SLOW_ZONE_CM); 1.0 = no slow-down
+AUTO_MAX_SPEED = 1.0
 AUTO_MAX_MOVE_SEC = 6.0            # hard cap per single command
 AUTO_MAX_DISTANCE_M = 3.0
 
@@ -145,6 +152,12 @@ try:
     from .local_config import *  # noqa: F401,F403
 except ImportError:
     pass
+
+# FULL_POWER wins over any lower speed a robot's local_config.py sets, so every robot gets
+# 100% duty whenever its motors run.
+if FULL_POWER:
+    DEFAULT_SPEED = BOOST_SPEED = TURN_GAIN_SPIN = 1.0
+    AUTO_DEFAULT_SPEED = AUTO_MIN_SPEED = AUTO_MAX_SPEED = 1.0
 
 
 def _angle(name):

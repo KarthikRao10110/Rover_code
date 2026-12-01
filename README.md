@@ -94,7 +94,8 @@ Brains are listed in `BRAINS` in `rover/config.py`; one that isn't downloaded is
 
 Every user message also carries a `[sensors: ahead 85 cm, front left clear, ...]` note, so the
 model always knows its surroundings. Moves stop when anything in the direction of travel is
-closer than **10 cm** (`OBSTACLE_STOP_CM`) and slow down inside 35 cm (`SLOW_ZONE_CM`).
+closer than **10 cm** (`OBSTACLE_STOP_CM`). With `FULL_POWER = True` (the default) the motors
+always get 100% duty, so there is no slow-down inside 35 cm (`SLOW_ZONE_CM`); set it False to get it back.
 Which sensors guard which motion is worked out from `ULTRASONIC_ANGLES`, so the same code runs
 the 4-sensor rover and a front+rear 2-sensor rover.
 

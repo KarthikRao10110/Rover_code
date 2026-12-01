@@ -7,6 +7,7 @@ Keyboard:
     W/S or Up/Down     forward / back        A/D or Left/Right   turn
     Shift (hold)       boost                 [ / ]               speed limit -/+
     1..9, 0            set speed limit 10%..90%, 100%
+                       ([ ] and 1..9/0 do nothing while FULL_POWER is on: always 100%)
     Space              EMERGENCY STOP (latched)                  R  release e-stop
     Esc                quit
 Gamepad:
@@ -70,6 +71,8 @@ class Keyboard:
                 state.estop = False
             elif ev.code == e.KEY_ESC:
                 state.quit = True
+            elif config.FULL_POWER:
+                pass  # speed keys below are ignored: always 100%
             elif ev.code == e.KEY_LEFTBRACE:
                 state.speed = max(0.1, round(state.speed - 0.1, 1))
             elif ev.code == e.KEY_RIGHTBRACE:
