@@ -5,7 +5,7 @@ stays accurate even while the LLM is hammering the CPU. Sensors fire one at a ti
 their pings don't cross-talk.
 
     arr = UltrasonicArray(); arr.start()
-    arr.distances()  -> {"front_left": 42.1, "front_center": None, ...}  (cm, None = no echo/clear)
+    arr.distances()  -> {"front": 42.1, "rear": None}  (cm, None = no echo/clear)
     arr.min_front()  -> nearest front reading or None
 """
 

@@ -40,10 +40,12 @@ ACCEL_PER_SEC = 4.0
 
 # --- Ultrasonic sensors (HC-SR04, echo through 1k/2k divider) ------------------
 # (trigger, echo). Names are free; the direction each one faces is in ULTRASONIC_ANGLES.
+# Both robots have only these two (front: physical pins 35/37, rear: 18/22, VCC on 3.3 V).
+# List ONLY sensors that are really connected: an unconnected echo pin floats, picks up noise
+# and reads as random distances (false obstacle stops) while every missing sensor slows the
+# sweep down with its 30 ms timeout.
 ULTRASONIC = {
-    "front_left": (5, 6),
-    "front_center": (19, 26),
-    "front_right": (16, 20),
+    "front": (19, 26),
     "rear": (24, 25),
 }
 
@@ -76,9 +78,9 @@ OBSTACLE_RESUME_S = 0.5            # keyboard driving: after an obstacle stop, t
                                    # this long before the motors restart (stops the stop-start "ti ti ti"
                                    # stutter when a sensor gives the odd false short reading)
 
-# Mounting: center faces straight ahead, the two front corners are angled 30 deg outward,
-# rear faces straight back. Degrees: 0 = ahead, + = right, 180 = behind.
-ULTRASONIC_ANGLES = {"front_left": -30, "front_center": 0, "front_right": 30, "rear": 180}
+# Mounting: front faces straight ahead, rear faces straight back. Degrees: 0 = ahead,
+# + = right, 180 = behind. (Angled corner sensors, e.g. -30 / 30, would also guard turns.)
+ULTRASONIC_ANGLES = {"front": 0, "rear": 180}
 # Which sensors guard which motion (computed from the angles at the bottom of this file unless a
 # robot's local_config.py sets them): forward = sensors facing forward, backward = facing back,
 # turning left/right = sensors angled to that side (spinning swings the front corners out first).

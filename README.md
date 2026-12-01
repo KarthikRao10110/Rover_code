@@ -97,7 +97,7 @@ model always knows its surroundings. Moves stop when anything in the direction o
 closer than **10 cm** (`OBSTACLE_STOP_CM`). With `FULL_POWER = True` (the default) the motors
 always get 100% duty, so there is no slow-down inside 35 cm (`SLOW_ZONE_CM`); set it False to get it back.
 Which sensors guard which motion is worked out from `ULTRASONIC_ANGLES`, so the same code runs
-the 4-sensor rover and a front+rear 2-sensor rover.
+both rovers' front + rear sensors (and would handle extra angled ones too).
 
 ## Two rovers debating (Lyra and Nova)
 Both rovers run this same code; each has its own `rover/local_config.py` (name, motor pins,
@@ -171,7 +171,7 @@ python3 -m tools.motor_test             # wheels off the ground: direction check
 ## To calibrate once the rover is assembled
 - `METRES_PER_SEC_AT_FULL`, `DEGREES_PER_SEC_AT_FULL` in `rover/config.py` (time 1 s at full speed).
 - `MIN_DUTY` (lowest duty where wheels still turn).
-- `OBSTACLE_STOP_CM` (10 cm) / `SLOW_ZONE_CM`. Check the robot body doesn't echo into the corner sensors.
+- `OBSTACLE_STOP_CM` (10 cm) / `SLOW_ZONE_CM`. Check the robot body doesn't echo into the sensors.
 
 ## Motors ticking ("ti ti ti") while the app runs: use hardware PWM
 Software PWM is timed by the CPU, so when the language/speech models keep the Pi busy the motor
