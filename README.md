@@ -172,3 +172,16 @@ python3 -m tools.motor_test             # wheels off the ground: direction check
 - `METRES_PER_SEC_AT_FULL`, `DEGREES_PER_SEC_AT_FULL` in `rover/config.py` (time 1 s at full speed).
 - `MIN_DUTY` (lowest duty where wheels still turn).
 - `OBSTACLE_STOP_CM` (10 cm) / `SLOW_ZONE_CM`. Check the robot body doesn't echo into the corner sensors.
+
+## Motors ticking ("ti ti ti") while the app runs: use hardware PWM
+Software PWM is timed by the CPU, so when the language/speech models keep the Pi busy the motor
+pulses jitter. The Pi 5's own PWM hardware keeps perfect time. On each robot, once:
+```bash
+echo 'dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4' | sudo tee -a /boot/firmware/config.txt
+sudo reboot
+pinctrl get 12; pinctrl get 13     # both should now say PWM0_CHAN0 / PWM0_CHAN1
+ls /sys/class/pwm/                 # the PWM chips the code can use
+```
+`logs/rover.log` then says `[motors] GPIO12: hardware PWM (...)`. Without the overlay it says
+`software PWM (reason)` and keeps working as before. Settings: `HARDWARE_PWM`, `HW_PWM_CHIP`
+in `rover/config.py`; set `HW_PWM_CHIP` only if the log says several chips were found.

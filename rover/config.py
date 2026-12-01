@@ -19,6 +19,17 @@ RIGHT_INVERTED = False
 # PWM frequency on ENA/ENB in Hz. L298N is happy around 500-2000 Hz.
 PWM_FREQUENCY = 1000
 
+# Hardware PWM for ENA/ENB. Software PWM (gpiozero/lgpio) is timed by the CPU, so while the
+# LLM / speech models keep the Pi busy the pulses jitter and the motors go "ti ti ti".
+# The Pi 5's PWM block keeps perfect time no matter what the CPU does. It needs this line in
+# /boot/firmware/config.txt (then reboot):
+#     dtoverlay=pwm-2chan,pin=12,func=4,pin2=13,func2=4
+# "auto" = use hardware PWM when the overlay is active on the EN pins, otherwise software PWM
+# (the log says which). True = hardware only (fail if missing), False = always software.
+HARDWARE_PWM = "auto"
+HW_PWM_CHIP = None                   # /sys/class/pwm/pwmchipN number; None = find it
+HW_PWM_CHANNELS = {12: 0, 13: 1, 18: 2, 19: 3}   # Pi 5 GPIO -> PWM0 channel
+
 # Below this duty cycle the motors usually just buzz without turning.
 # Any non-zero command is mapped into [MIN_DUTY, 1.0]. Tune with motor_test.py.
 MIN_DUTY = 0.35

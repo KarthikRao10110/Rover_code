@@ -4,12 +4,32 @@ from gpiozero import Device, DigitalOutputDevice, PWMOutputDevice
 
 from . import config
 
+_MOCK = False
+
 
 def use_mock_pins():
     """Swap in gpiozero's mock pin factory so nothing physical moves."""
+    global _MOCK
     from gpiozero.pins.mock import MockFactory, MockPWMPin
 
     Device.pin_factory = MockFactory(pin_class=MockPWMPin)
+    _MOCK = True
+
+
+def _enable_pin(gpio):
+    """PWM output for an EN pin: hardware PWM when possible (see HARDWARE_PWM in config.py)."""
+    mode = config.HARDWARE_PWM
+    if mode and not _MOCK:
+        from .hwpwm import HardwarePWM, HardwarePWMError
+        try:
+            pwm = HardwarePWM(gpio, config.PWM_FREQUENCY)
+            print(f"[motors] GPIO{gpio}: hardware PWM ({pwm.label}, {config.PWM_FREQUENCY} Hz)", flush=True)
+            return pwm
+        except (HardwarePWMError, OSError) as e:
+            if mode is True:
+                raise
+            print(f"[motors] GPIO{gpio}: software PWM ({e})", flush=True)
+    return PWMOutputDevice(gpio, frequency=config.PWM_FREQUENCY)
 
 
 def _clamp(x, lo=-1.0, hi=1.0):
@@ -24,7 +44,7 @@ class Side:
             fwd, back = back, fwd
         self.fwd = DigitalOutputDevice(fwd)
         self.back = DigitalOutputDevice(back)
-        self.en = PWMOutputDevice(enable, frequency=config.PWM_FREQUENCY)
+        self.en = _enable_pin(enable)
         self.current = 0.0  # last applied command (-1..1, before MIN_DUTY mapping)
 
     def raw(self, duty):
