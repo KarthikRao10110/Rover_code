@@ -51,6 +51,7 @@ TURN_GAIN_SPIN = 1.0       # speed when spinning in place
 STICK_DEADZONE = 0.12
 KEY_DEADMAN_SEC = 0.6      # held key with no repeat events for this long -> treat as released
 CONTROL_HZ = 50
+KEYBOARD_DRIVE = True      # drive with keyboard/gamepad while the main app runs (--no-keyboard to disable)
 
 # --- Ultrasonic tuning ----------------------------------------------------------
 # Note: classic HC-SR04 is a 5 V part; powered from 3.3 V many units read nothing or

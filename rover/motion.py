@@ -74,6 +74,16 @@ class RoverControl:
         self.status = "idle"
         return "ok: stopped"
 
+    def manual(self, left, right, dt):
+        """Keyboard/gamepad driving, called every control tick. Cancels any voice/LLM move first."""
+        if self.busy():
+            self._cancel.set()
+            self.wait(0.5)
+        with self._lock:
+            self.drive.set_target(left, right)
+            self.drive.update(dt)
+        self.status = "manual"
+
     def busy(self):
         return self._thread is not None and self._thread.is_alive()
 

@@ -31,6 +31,7 @@ def main():
                     help="raylib = GPU face with expressions + lip sync (default); pygame = simple fallback")
     ap.add_argument("--no-motors", action="store_true")
     ap.add_argument("--no-sensors", action="store_true")
+    ap.add_argument("--no-keyboard", action="store_true", help="no keyboard/gamepad driving")
     ap.add_argument("--no-wake-word", action="store_true",
                     help=f'answer everything, not only when called "{config.ROBOT_NAME}"')
     args = ap.parse_args()
@@ -104,6 +105,12 @@ def main():
                 except Exception as e:
                     log(f"[motors] disabled: {e}")
             parts["rover"] = rover
+            if rover and config.KEYBOARD_DRIVE and not args.no_keyboard:
+                try:
+                    from .keydrive import KeyDrive
+                    parts["keydrive"] = KeyDrive(rover, sensors, log=log).start()
+                except Exception as e:
+                    log(f"[keys] keyboard driving disabled: {e}")
 
             state.info = "waking up the brain..."
             llm_ready.join()
@@ -188,7 +195,7 @@ def main():
 
             threading.Thread(target=listen_loop, name="listen", daemon=True).start()
             threading.Thread(target=agent.run, name="agent", daemon=True).start()
-            log(f"ready  (motors: {'yes' if rover else 'no'}, sensors: {'yes' if sensors else 'no'}, "
+            log(f"ready  (motors: {'yes' if rover else 'no'}, keyboard: {'yes' if 'keydrive' in parts else 'no'}, sensors: {'yes' if sensors else 'no'}, "
                 f"wake word: {'yes' if agent.wake_word else 'no'}, "
                 f"other robot: {config.PEER_NAME + ' @ bluetooth ' + config.PEER_BT_MAC if link and link.configured() else 'not set'})")
             speaker.say(f"Hi, I'm {config.ROBOT_NAME}. I'm awake and listening.")
@@ -240,7 +247,7 @@ def main():
             face.run()
     finally:
         state.alive = False
-        for name in ("rover", "sensors"):
+        for name in ("keydrive", "rover", "sensors"):
             p = parts.get(name)
             if p:
                 try:

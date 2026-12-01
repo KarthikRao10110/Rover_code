@@ -158,8 +158,9 @@ def mix(throttle, turn, limit):
 
 
 class Controllers:
-    def __init__(self, grab):
+    def __init__(self, grab, log=None):
         self.grab = grab
+        self.log = log or globals()["log"]
         self.by_fd = {}
         self.last_scan = 0.0
 
@@ -178,14 +179,14 @@ class Controllers:
                 if self.grab:
                     dev.grab()  # keystrokes no longer reach the desktop/terminal
                 self.by_fd[dev.fd] = ctl
-                log(f"connected: {type(ctl).__name__} '{dev.name}' ({path})")
+                self.log(f"connected: {type(ctl).__name__} '{dev.name}' ({path})")
             except OSError:
                 pass
 
     def drop(self, fd):
         ctl = self.by_fd.pop(fd, None)
         if ctl:
-            log(f"DISCONNECTED: '{ctl.dev.name}' -> stopping")
+            self.log(f"DISCONNECTED: '{ctl.dev.name}' -> stopping")
             try:
                 ctl.dev.close()
             except OSError:
