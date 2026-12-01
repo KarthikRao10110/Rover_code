@@ -39,11 +39,13 @@ class KeyDrive:
             self._thread.join(1)
 
     def _guard(self, throttle, turn):
+        """(direction, {sensor: stop cm}) for the way the rover is being driven."""
         if throttle > 0:
-            return config.STOP_CM_FORWARD
+            return "forward", config.STOP_CM_FORWARD
         if throttle < 0:
-            return config.STOP_CM_BACKWARD
-        return config.STOP_CM_TURN.get("right" if turn > 0 else "left", {})
+            return "backward", config.STOP_CM_BACKWARD
+        way = "right" if turn > 0 else "left"
+        return way, config.STOP_CM_TURN.get(way, {})
 
     def _run(self):
         ctls = Controllers(grab=False, log=lambda m: self.log(f"[keys] {m}"))
@@ -52,6 +54,7 @@ class KeyDrive:
         last = time.monotonic()
         driving = False
         was_estop = False
+        blocked_at = {}                      # direction -> last time a sensor said "too close" that way
         try:
             while self.alive:
                 if time.monotonic() - ctls.last_scan > 2.0:
@@ -88,11 +91,16 @@ class KeyDrive:
                 dt, last = now - last, now
                 if cmd:
                     throttle, turn, boost = cmd
-                    if self.sensors and self.sensors.blocked(self._guard(throttle, turn)):
+                    way, guard = self._guard(throttle, turn)
+                    if self.sensors and self.sensors.blocked(guard):
+                        blocked_at[way] = now    # stop at once, never wait to confirm a real obstacle
                         if driving:
                             self.rover.stop()
                         driving = False
                         continue
+                    if not driving and now - blocked_at.get(way, -1e9) < config.OBSTACLE_RESUME_S:
+                        continue                 # too close a moment ago: wait for a steady clear reading
+                                                 # instead of restarting on every gap between false readings
                     left, right = mix(throttle, turn, config.BOOST_SPEED if boost else st.speed)
                     self.rover.manual(left, right, dt)
                     driving = True

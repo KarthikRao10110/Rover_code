@@ -61,6 +61,9 @@ ULTRASONIC_TIMEOUT_S = 0.03        # ~5 m round trip
 ULTRASONIC_GAP_S = 0.012           # pause between sensors to avoid cross-talk
 OBSTACLE_STOP_CM = 10              # every move stops when a sensor in the direction of travel is closer than this
 SLOW_ZONE_CM = 35                  # ...and slows down to AUTO_MIN_SPEED once something is closer than this
+OBSTACLE_RESUME_S = 0.5            # keyboard driving: after an obstacle stop, that direction must read clear
+                                   # this long before the motors restart (stops the stop-start "ti ti ti"
+                                   # stutter when a sensor gives the odd false short reading)
 
 # Mounting: center faces straight ahead, the two front corners are angled 30 deg outward,
 # rear faces straight back. Degrees: 0 = ahead, + = right, 180 = behind.
