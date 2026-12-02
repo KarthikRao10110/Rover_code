@@ -251,6 +251,14 @@ def looks_finished(text):
 
 SENTENCE_END = re.compile(r"(.+?[.!?][\"')\]]*)(\s+)", re.S)   # whole sentences (not ; or :)
 RE_END_OF_SENTENCE = re.compile(r"[.!?][\"')\]]*$")   # a piece that finishes a whole sentence
+DEBATE_MIN_WORDS = 6   # a debate turn ends at the first sentence end once it has at least this many words
+
+
+def turn_complete(pieces):
+    """Debate turns are one sentence, but a short lead-in ("Look, Nova." / "Fair point.") is not
+    a whole turn: keep going until a sentence ends with a real argument behind it."""
+    text = " ".join(p.strip() for p in pieces)
+    return bool(RE_END_OF_SENTENCE.search(text)) and len(text.split()) >= DEBATE_MIN_WORDS
 RE_TOOL_LEAK = re.compile(r"\b(set_mode|read_sensors|start_robot_debate|tool call|function call)\b|"
                           r"^\W*(move|turn|stop)\s*\(", re.I)
 
@@ -894,8 +902,7 @@ class Agent:
                             self.speaker.say(s)
                         spoken.append(s + " ")
                         first = False
-                    # spoken[] entries carry a trailing space, so strip before checking the end
-                    if st.mode == "debate" and spoken and RE_END_OF_SENTENCE.search(spoken[-1].rstrip()):
+                    if st.mode == "debate" and spoken and turn_complete(spoken):
                         self.llm.cancel()         # debate replies are one sentence only
                         one_sentence = True
                         break

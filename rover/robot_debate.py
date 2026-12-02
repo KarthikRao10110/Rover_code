@@ -198,7 +198,7 @@ class RobotDebate:
             return self._cond.wait_for(lambda: gen != self._gen or self._spoken >= t - 1, timeout)
 
     def _take_turn(self, t, opponent_text, gen):
-        from .agent import split_sentences, RE_TOOL_LEAK, RE_END_OF_SENTENCE
+        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete
         a, sp = self.agent, self.agent.speaker
         self.history.append({"role": "user", "content": self._message(t, opponent_text)})
         convo = self.history[-8:]
@@ -233,8 +233,8 @@ class RobotDebate:
                         if not RE_TOOL_LEAK.search(s):
                             pending.append(s)
                             first = False
-                            if RE_END_OF_SENTENCE.search(s):
-                                done = True       # debate turns are one sentence only
+                            if turn_complete(said + pending):
+                                done = True       # one sentence per turn (a short lead-in doesn't count)
                                 break
                     flush()
                     if done:
