@@ -96,7 +96,8 @@ class Speaker:
         self._proc = None                 # the open pw-play stream (one per reply)
         self._play_end = 0.0              # monotonic time when everything written so far has played
         self._stream_gen = -1             # the _gen the open stream belongs to
-        self._pending = 0                 # sentences queued but not finished playing
+        self._pending = 0                 # sentences queued but not finished playing (+1 while held)
+        self._held = False                # hold(): a reply is still being written, keep the stream open
         self._lock = threading.Lock()
         self._synth_lock = threading.Lock()
         self.envelope = None              # (start_time, np.array of 0..1 levels at ENV_FPS)
@@ -119,6 +120,30 @@ class Speaker:
         if first:
             self.on_state(True)
         self._text_q.put((self._gen, text))
+
+    def hold(self):
+        """A reply is being written sentence by sentence: stay in "speaking" until release().
+        The LLM writes slower than the voice talks, so without this the speaker ran dry after
+        every sentence: the stream closed, the Bluetooth speaker flipped to call mode for the
+        mic, then back to music mode for the next sentence (seconds of silence each time).
+        While held, the open stream is fed silence between sentences and stays in music mode."""
+        with self._lock:
+            if self._held:
+                return
+            self._held = True
+            self._pending += 1
+            first = self._pending == 1
+        if first:
+            self.on_state(True)
+
+    def release(self):
+        """The reply is complete: finish the queued sentences, then stop "speaking".
+        Goes through the same queues as the sentences, so it can't cut the last one off."""
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+        self._text_q.put((self._gen, None))
 
     def synth(self, text):
         """Render a sentence now (in the caller's thread) without playing it.
@@ -197,6 +222,7 @@ class Speaker:
         self._play_end = 0.0
         with self._lock:
             self._pending = 0
+            self._held = False
         if self._now:  # remember the cut-off sentence for the echo filter
             self._recent.append((time.monotonic(), self._now[2]))
             self.last_spoke = time.monotonic()
@@ -280,7 +306,8 @@ class Speaker:
             gen, text = self._text_q.get()
             if gen != self._gen:
                 continue
-            pcm, timeline = self._render(text)
+            # text None = release() marker: an empty clip that only ends the hold
+            pcm, timeline = self._render(text) if text is not None else (b"", [])
             if gen == self._gen:
                 self._audio_q.put((gen, pcm, text, timeline))
 
