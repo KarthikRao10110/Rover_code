@@ -1,7 +1,8 @@
 """Per-robot settings. Copy to rover/local_config.py on each robot and edit.
 Anything in rover/config.py can be overridden here; everything else is shared code.
 
-Below: the SECOND rover (different motor wiring, only a front and a rear ultrasonic sensor).
+Below: Nova. Pins match the defaults in config.py except that Nova's motors are on the
+"usual" outputs (left motors on OUT1/OUT2, right motors on OUT3/OUT4).
 """
 
 ROBOT_NAME = "Nova"                  # its name is also its wake word ("Nova, what's...")
@@ -16,15 +17,15 @@ PEER_NAME = "Lyra"
 PEER_BT_MAC = "2C:CF:67:DA:25:71"    # Lyra's Bluetooth address (`bluetoothctl show` on Lyra)
 
 # --- motors (L298N, BCM pin numbers) -- set to this robot's wiring
-LEFT_IN1, LEFT_IN2, LEFT_EN = 17, 27, 12
-RIGHT_IN3, RIGHT_IN4, RIGHT_EN = 22, 23, 13
-LEFT_INVERTED, RIGHT_INVERTED = False, False
+LEFT_IN1, LEFT_IN2, LEFT_EN = 23, 24, 12      # pins 16, 18, 32 -> IN1, IN2, ENA (OUT1/OUT2)
+RIGHT_IN3, RIGHT_IN4, RIGHT_EN = 16, 21, 13   # pins 36, 40, 33 -> IN3, IN4, ENB (OUT3/OUT4)
+LEFT_INVERTED, RIGHT_INVERTED = True, True
 MIN_DUTY = 0.35
 METRES_PER_SEC_AT_FULL = 0.5         # calibrate: drive 1 s at full speed, measure
 DEGREES_PER_SEC_AT_FULL = 180.0      # calibrate: spin 1 s at full speed, measure
 
 # --- only two ultrasonic sensors: (trigger, echo)
-ULTRASONIC = {"front": (19, 26), "rear": (24, 25)}
+ULTRASONIC = {"front": (5, 6), "rear": (20, 19)}
 ULTRASONIC_ANGLES = {"front": 0, "rear": 180}
 
 # Bluetooth speaker of this robot (None = PipeWire default device)

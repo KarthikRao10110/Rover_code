@@ -1,20 +1,25 @@
 """Hardware configuration. All pin numbers are BCM GPIO numbers (not physical pins)."""
 
 # --- L298N motor driver -------------------------------------------------------
-# Left side: two left motors in parallel on OUT1/OUT2
-LEFT_IN1 = 17      # physical pin 11
-LEFT_IN2 = 27      # physical pin 13
-LEFT_EN = 12       # physical pin 32 (ENA, PWM)
+# Pi -> L298N wires are the same as Nova's (pin 16 -> IN1, 18 -> IN2, 32 -> ENA,
+# 36 -> IN3, 40 -> IN4, 33 -> ENB), but the motors are swapped between the outputs:
+# OUT1/OUT2 drive the RIGHT motors and OUT3/OUT4 drive the LEFT motors.
+# (The variable names keep their old IN numbers so existing local_config.py files still work.)
 
-# Right side: two right motors in parallel on OUT3/OUT4
-RIGHT_IN3 = 22     # physical pin 15
-RIGHT_IN4 = 23     # physical pin 16
-RIGHT_EN = 13      # physical pin 33 (ENB, PWM)
+# Left side: two left motors in parallel on OUT3/OUT4 (L298N channel B)
+LEFT_IN1 = 16      # physical pin 36 -> L298N IN3
+LEFT_IN2 = 21      # physical pin 40 -> L298N IN4
+LEFT_EN = 13       # physical pin 33 -> L298N ENB (PWM, jumper removed)
+
+# Right side: two right motors in parallel on OUT1/OUT2 (L298N channel A)
+RIGHT_IN3 = 23     # physical pin 16 -> L298N IN1
+RIGHT_IN4 = 24     # physical pin 18 -> L298N IN2
+RIGHT_EN = 12      # physical pin 32 -> L298N ENA (PWM, jumper removed)
 
 # Flip these if a side drives backwards when commanded forward
-# (run tools/motor_test.py to find out).
-LEFT_INVERTED = True   # left motors are wired opposite to the right ones
-RIGHT_INVERTED = False
+# (run tools/motor_test.py to find out), or swap that side's two wires on its OUT screws.
+LEFT_INVERTED = True
+RIGHT_INVERTED = True
 
 # PWM frequency on ENA/ENB in Hz. L298N is happy around 500-2000 Hz.
 PWM_FREQUENCY = 1000
@@ -40,13 +45,14 @@ ACCEL_PER_SEC = 4.0
 
 # --- Ultrasonic sensors (HC-SR04, echo through 1k/2k divider) ------------------
 # (trigger, echo). Names are free; the direction each one faces is in ULTRASONIC_ANGLES.
-# Both robots have only these two (front: physical pins 35/37, rear: 18/22, VCC on 3.3 V).
+# Only these two are fitted (front: TRIG pin 29 / ECHO pin 31, rear: TRIG pin 38 / ECHO pin 35,
+# VCC on 3.3 V: front pin 17, rear pin 1; GND: front pin 39, rear pin 34).
 # List ONLY sensors that are really connected: an unconnected echo pin floats, picks up noise
 # and reads as random distances (false obstacle stops) while every missing sensor slows the
 # sweep down with its 30 ms timeout.
 ULTRASONIC = {
-    "front": (19, 26),
-    "rear": (24, 25),
+    "front": (5, 6),
+    "rear": (20, 19),
 }
 
 # --- Full power -----------------------------------------------------------------
