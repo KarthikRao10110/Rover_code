@@ -19,7 +19,7 @@ RIGHT_EN = 12      # physical pin 32 -> L298N ENA (PWM, jumper removed)
 # Flip these if a side drives backwards when commanded forward
 # (run tools/motor_test.py to find out), or swap that side's two wires on its OUT screws.
 LEFT_INVERTED = True
-RIGHT_INVERTED = True
+RIGHT_INVERTED = False   # right motors on OUT1/OUT2 run the other way round (tested on Lyra 2026-12-02)
 
 # PWM frequency on ENA/ENB in Hz. L298N is happy around 500-2000 Hz.
 PWM_FREQUENCY = 1000
