@@ -122,7 +122,7 @@ LLM = BRAINS[BRAIN]                # (kept for older code; the running brain is 
 SLOT_CHAT, SLOT_DEBATE, SLOT_ROBOT_DEBATE = 0, 1, 2
 LLM_THREADS_GEN = 3                # 3 beats 4 for generation on Pi 5 (memory bound)
 LLM_THREADS_BATCH = 4
-HISTORY_TURNS = 8                  # user+assistant pairs kept in context
+HISTORY_TURNS = 6                  # exchanges kept in context (cut back to half once reached)
 
 TTS_VOICE = "models/piper/en_US-lessac-medium.onnx"   # Lyra: female. Nova sets a male voice in its local_config.py
 TTS_SPEED = 0.9                    # >1 slower, <1 faster (Piper length_scale); chatting is a bit quicker than reading
