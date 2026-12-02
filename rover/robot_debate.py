@@ -198,7 +198,7 @@ class RobotDebate:
             return self._cond.wait_for(lambda: gen != self._gen or self._spoken >= t - 1, timeout)
 
     def _take_turn(self, t, opponent_text, gen):
-        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete
+        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence
         a, sp = self.agent, self.agent.speaker
         self.history.append({"role": "user", "content": self._message(t, opponent_text)})
         convo = self.history[-8:]
@@ -221,7 +221,7 @@ class RobotDebate:
 
         try:
             for kind, val in a.llm.stream(messages, slot=config.SLOT_ROBOT_DEBATE, temperature=0.8,
-                                          max_tokens=int(config.ROBOT_DEBATE_WORDS * 2.5)):
+                                          max_tokens=int(config.ROBOT_DEBATE_WORDS * 4)):   # headroom: the turn is cut at its sentence end anyway
                 if gen != self._gen:
                     a.llm.cancel()
                     return
@@ -253,9 +253,13 @@ class RobotDebate:
         if gen != self._gen:
             return
         tail = buf.strip()
-        if clean_for_speech(tail) and (re.search(r"[.!?]$", tail) or finish != "length"):
-            pending.append(tail if re.search(r"[.!?]$", tail) else tail + ".")
-        # a turn cut off by the token limit loses its unfinished last sentence (dropped above)
+        if clean_for_speech(tail):
+            if re.search(r"[.!?]$", tail) or finish != "length":
+                pending.append(tail if re.search(r"[.!?]$", tail) else tail + ".")
+            else:   # cut off by the token limit mid-sentence: end it neatly instead of dropping it
+                cut = finish_cut_sentence(tail)
+                if cut:
+                    pending.append(cut)
         text = " ".join(said + pending).strip() or "I'll let my previous points stand."
         if not said and not pending:
             pending.append(text)

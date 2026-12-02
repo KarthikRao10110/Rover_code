@@ -259,6 +259,20 @@ def turn_complete(pieces):
     a whole turn: keep going until a sentence ends with a real argument behind it."""
     text = " ".join(p.strip() for p in pieces)
     return bool(RE_END_OF_SENTENCE.search(text)) and len(text.split()) >= DEBATE_MIN_WORDS
+
+
+def finish_cut_sentence(text, min_words=4):
+    """A reply cut off by the token limit mid-sentence: end it at a natural point instead of
+    dropping it. Trailing connecting words ("and", "the", "because"...) and punctuation go, then
+    a full stop is added. Returns "" when too little is left to be worth saying."""
+    t = text.strip()
+    if RE_END_OF_SENTENCE.search(t):
+        return t
+    words = t.split()
+    while words and re.sub(r"[^\w']", "", words[-1].lower()) in DANGLING:
+        words.pop()
+    t = " ".join(words).rstrip(" ,;:-—–")
+    return t + "." if len(t.split()) >= min_words else ""
 RE_TOOL_LEAK = re.compile(r"\b(set_mode|read_sensors|start_robot_debate|tool call|function call)\b|"
                           r"^\W*(move|turn|stop)\s*\(", re.I)
 
@@ -879,6 +893,7 @@ class Agent:
             first_audio = None
             spoken, buf, calls, first, raw_text = [], "", [], True, ""
             one_sentence = said_held = False
+            finish = None
 
             for kind, val in self.llm.stream(messages, tools=tools, slot=slot,
                                              tool_choice="required" if force else None,
@@ -911,6 +926,7 @@ class Agent:
                 elif kind == "done":
                     raw_text = val.get("text", "").strip()
                     tm = val.get("timings") or {}
+                    finish = tm.get("finish_reason")
                     self.log(f"[llm {st.mode}] prompt {tm.get('prompt_n', '?')} tok @ {tm.get('prompt_per_second', 0):.0f}/s, "
                              f"gen {tm.get('predicted_n', '?')} tok @ {tm.get('predicted_per_second', 0):.1f}/s, "
                              f"first audio {first_audio if first_audio is None else round(first_audio, 1)}s")
@@ -918,6 +934,8 @@ class Agent:
                 return
             if one_sentence:
                 buf, raw_text = "", "".join(spoken).strip()
+            elif finish == "length" and buf.strip():
+                buf = finish_cut_sentence(buf)    # cut off mid-sentence: end it neatly
             if hold:
                 held = ("".join(spoken) + buf).strip()
                 if not calls and RE_CLAIM.search(held):
