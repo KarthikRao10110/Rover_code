@@ -10,6 +10,7 @@ Turn-taking is strict: the robot listens, answers, then listens again. Anything 
 is thinking is dropped, and the mic is muted while it talks. Only "stop" gets through.
 """
 
+import collections
 import datetime
 import json
 import queue
@@ -49,7 +50,28 @@ class State:
         #   hearing | listening | wake (only answers to its name) | opening (mic coming back)
         #   speaking | busy (thinking: only "stop" works) | debate (robot debate: only "stop" works)
         self.ear = ""
+        # Under the eyes: every phrase the mic picked up and what happened to it
+        self.heard = collections.deque(maxlen=12)   # dicts: t, text, tag, kind, n
+        self.heard_live = ""          # live transcript of the phrase being spoken right now
+        self.heard_live_t = 0.0
+        self.mic_name = ""            # the mic being recorded from (the system default unless set)
         self.alive = True
+
+    def log_heard(self, text, tag, kind="info"):
+        """Record a heard phrase and what was done with it; the face shows the latest one under
+        the eyes (the words + a coloured tag). kind: sent | ignored | stop | wait | drop | info.
+        Repeated identical rows (e.g. "too quiet" over and over) are merged into one with a count."""
+        self.heard_live = ""
+        if text:
+            self.user_text = text
+        last = self.heard[-1] if self.heard else None
+        if last and last["text"] == text and last["tag"] == tag and time.monotonic() - last["t"] < 30:
+            last["n"] += 1
+            last["t"] = time.monotonic()
+            return last
+        row = dict(t=time.monotonic(), text=text, tag=tag, kind=kind, n=1)
+        self.heard.append(row)
+        return row
 
 
 # ---------------------------------------------------------------- prompts ---------
@@ -545,16 +567,22 @@ class Agent:
         tail = getattr(text, "tail", False)
         text = text.strip()
         # a bare "yes"/"no" is filler normally, but it's the answer while confirming a debate topic
-        if not text or (RE_FILLER.match(text) and self._setup is None):
+        if not text:
+            return
+        st = self.state
+        if RE_FILLER.match(text) and self._setup is None:
+            st.log_heard(text, "ignored: filler word", "ignored")
             return
         if self._is_self_echo(text):
             self.log(f"[echo ignored] {text}")
+            st.log_heard(text, "ignored: my own echo", "ignored")
             return
         debating = self.robot_debate.active or self.state.mode == "debate"
         if (is_stop(text) or (tail and RE_WAKE_STOP.search(text))
                 or (debating and RE_ROBOT_DEBATE_OFF.search(text))
                 or (self.state.mode == "debate" and RE_NO_DEBATE.search(text) and not drop_no_debate(text))):
             self.state.user_text = text
+            st.log_heard(text, "STOP", "stop")
             if debating:
                 self.end_debate(f'heard "{text}"')
                 return
@@ -563,10 +591,12 @@ class Agent:
             self.speaker.new_turn()
             self.speaker.say("Okay, stopping.")
             return
-        if tail:
-            return                      # part of a long phrase heard while busy: only "stop" counts
+        if tail:                        # part of a long phrase heard while busy: only "stop" counts
+            st.log_heard("... " + text, "ignored: too long while busy", "ignored")
+            return
         if self._confirm_off and time.monotonic() - max(self._confirm_off, self.speaker.last_spoke) < 15:
             self._confirm_off = 0.0
+            st.log_heard(text, "answer to: shut down?", "sent")
             if RE_YES.match(text) or RE_POWER_OFF.search(text):
                 self.shutdown_app(f'confirmed "{text}"', power_off=True)
             else:
@@ -575,23 +605,28 @@ class Agent:
         self._confirm_off = 0.0
         addressed = self.awake() or RE_WAKE.search(text)
         if addressed and RE_APP_ONLY.search(text) and RE_SHUTDOWN.match(text):
+            st.log_heard(text, "command: close the app", "stop")
             self.shutdown_app(f'heard "{text}"', power_off=False)
             return
         if addressed and RE_POWER_OFF.search(text) and not RE_POWER_NEG.search(text):
+            st.log_heard(text, "command: power off", "stop")
             self.shutdown_app(f'heard "{text}"', power_off=True)
             return
         if addressed and RE_POWER_FUZZY.search(text) and len(text.split()) <= 8:
             self.log(f'[shutdown] maybe "shut down"? heard "{text}"')
+            st.log_heard(text, "asking: shut down?", "wait")
             self.speaker.say("Do you want me to shut down?")
             self._confirm_off = time.monotonic()
             return
-        if self.robot_debate.active:
-            return                      # the other robot talking, or the audience: not for us
+        if self.robot_debate.active:    # the other robot talking, or the audience: not for us
+            st.log_heard(text, "ignored: robot debate running", "ignored")
+            return
         if self.busy():
             # don't throw it away: keep the latest thing said and answer it when the turn ends
             with self._pending_lock:
                 self._queued = text
             self.log(f"[queued, still answering] {text}")
+            st.log_heard(text, "queued: after this reply", "wait")
             return
         # The VAD can split a sentence when you pause to think. If the phrase doesn't look
         # finished, hold it briefly and join it with whatever comes next.
@@ -604,6 +639,7 @@ class Agent:
                 self.inbox.put(joined)
                 return
             self._pending = joined
+            st.log_heard(joined, "unfinished, waiting for more", "wait")
             self.state.user_text = joined + " …"
             self._pending_timer = threading.Timer(config.CONTINUATION_WAIT_S, self._flush_pending)
             self._pending_timer.start()
@@ -677,11 +713,14 @@ class Agent:
             except queue.Empty:
                 continue
             if self.robot_debate.active:
+                self.state.log_heard(text, "ignored: robot debate running", "ignored")
                 continue
             if not self.awake() and not RE_WAKE.search(text):
                 self.log(f"[ignored, no wake word] {text}")
+                self.state.log_heard(text, f'ignored: no "{config.ROBOT_NAME}" (wake word)', "ignored")
                 self.state.hint = f'I heard you. Say "{config.ROBOT_NAME}" first, then ask again'
                 continue
+            self._heard_row = self.state.log_heard(text, "SENT", "sent")
             self.state.user_text = text
             self._interrupt.clear()
             self._busy.set()
@@ -714,6 +753,12 @@ class Agent:
         else:
             self._prefill()
 
+    def _route(self, where):
+        """Say on the "what I heard" panel where the phrase being answered went."""
+        row = getattr(self, "_heard_row", None)
+        if row:
+            row["tag"] = "SENT -> " + where
+
     def turn(self, text):
         st = self.state
         self.speaker.new_turn()
@@ -725,6 +770,7 @@ class Agent:
                 self.log("[debate setup] no answer in time, dropped")
                 self._setup = None
             else:
+                self._route("debate setup")
                 text = self._continue_setup(text)
                 if not text:
                     return
@@ -746,6 +792,7 @@ class Agent:
             text = rest
 
         if st.mode == "normal" and RE_SWITCH_BRAIN.search(text):
+            self._route("switch brain")
             self.switch_brain()
             return
 
@@ -763,11 +810,13 @@ class Agent:
                     self._begin_setup("robot", topic, "against" if RE_SIDE_AGAINST.search(text) else "for")
                     return
             side = "against" if RE_SIDE_AGAINST.search(text) else "for"
+            self._route("robot debate")
             self._begin_setup("robot", extract_topic(text), side)
             return
 
         # "are you connected to Nova?": actually test the link instead of letting the LLM guess
         if st.mode == "normal" and RE_LINK_CHECK.search(text) and RE_PEER.search(text):
+            self._route("link check")
             self.check_link()
             return
 
@@ -778,13 +827,16 @@ class Agent:
             self.set_mode("normal")
             return
         if st.mode == "normal" and RE_DEBATE_ON.search(text) and not RE_DEBATE_OFF.search(text):
+            self._route("debate")
             self._begin_setup("person", extract_topic(text))
             return
         cmds = commands.parse(text)
         if cmds:
+            self._route("driving (no LLM)")
             self._run_commands(text, cmds)
             return
 
+        self._route(f"LLM ({st.mode})")
         self._respond(text)
 
     def check_link(self):

@@ -30,6 +30,20 @@ SAD = (110, 140, 220)
 WHITE = (238, 242, 247)
 DIM = (125, 135, 150)
 RED = (235, 85, 85)
+AMBER = (240, 180, 80)
+
+# under the eyes: colour of the tag that says what happened to what it heard
+HEARD_COLOR = {"sent": LISTEN, "ignored": AMBER, "stop": RED, "wait": NORMAL, "drop": DIM, "info": DIM}
+# mic status line at the top of the panel, from state.ear
+EAR_TEXT = {
+    "hearing": "MIC: hearing you...",
+    "listening": "MIC: listening",
+    "wake": 'MIC: listening for "{name}"',
+    "speaking": "MIC: off while I talk",
+    "opening": "MIC: switching back on...",
+    "busy": "MIC: off while I think",
+    "debate": 'MIC: robot debate (say "stop")',
+}
 
 
 # expression -> eye parameters
@@ -316,7 +330,7 @@ class FaceRL:
 
         self._draw_mouth(cx, cy + 21 * u, u, now)
         self._draw_header(W, H, u)
-        self._draw_subtitles(W, H, u)
+        self._draw_subtitles(W, H, u, now)
 
     def _draw_mouth(self, mx, my, u, now):
         st = self.state
@@ -377,6 +391,22 @@ class FaceRL:
             rl.draw_text_ex(font, line, rl.Vector2(center_x - m.x / 2, y), size, 0, color)
             y += size * 1.12
         return y
+
+    def _wrap(self, font, text, size, max_w):
+        words, lines, cur = ascii_text(text).split(), [], ""
+        for w in words:
+            t = (cur + " " + w).strip()
+            if rl.measure_text_ex(font, t, size, 0).x <= max_w:
+                cur = t
+            else:
+                if cur:
+                    lines.append(cur)
+                while rl.measure_text_ex(font, w, size, 0).x > max_w and len(w) > 4:
+                    w = w[:-4] + "..."       # one very long word: shorten it
+                cur = w
+        if cur:
+            lines.append(cur)
+        return lines
 
     def _draw_stop_button(self, W, u):
         """Top right while debating: tap to stop the debate and go back to normal chat."""
@@ -458,14 +488,63 @@ class FaceRL:
         if tags:
             rl.draw_text_ex(self.font_r, ascii_text("  -  ".join(tags)), rl.Vector2(2 * u, H - 4.6 * u),
                             3.2 * u, 0, col(DIM))
+        # bottom right: can it hear you right now, and which mic
+        ear = getattr(st, "ear", "")
+        mic = EAR_TEXT.get(ear, "")
+        if mic:
+            mic = mic.format(name=config.ROBOT_NAME)
+            if getattr(st, "mic_name", ""):
+                mic += f"  ({st.mic_name})"
+            mic = ascii_text(mic)
+            size = 2.8 * u
+            m = rl.measure_text_ex(self.font_r, mic, size, 0)
+            x = W - m.x - 2 * u
+            rl.draw_text_ex(self.font_r, mic, rl.Vector2(x, H - 4.3 * u), size, 0,
+                            col(LISTEN if ear in ("hearing", "listening") else DIM))
+            if ear in ("hearing", "listening", "wake"):       # live mic level dot
+                r = 0.6 * u + 0.9 * u * min(1.0, st.mic_level * 14)
+                rl.draw_circle(int(x - 2 * u), int(H - 4.3 * u + m.y / 2), r, col(LISTEN, 220))
 
-    def _draw_subtitles(self, W, H, u):
+    def _heard_tag(self, now):
+        """(tag, colour) for the words under the eyes: hearing now / sent where / ignored why."""
         st = self.state
-        y = H * 0.665
+        live = getattr(st, "heard_live", "")
+        if live and now - getattr(st, "heard_live_t", 0) < 4.0:
+            return "hearing...", NORMAL
+        rows = list(getattr(st, "heard", ()))
+        if not rows:
+            return "", DIM
+        last = rows[-1]
+        if not last["text"]:                  # a sound with no words: show briefly
+            if now - last["t"] < 3.0:
+                return last["tag"] + (f" x{last['n']}" if last["n"] > 1 else ""), DIM
+            rows = [r for r in rows if r["text"]]
+            if not rows:
+                return "", DIM
+            last = rows[-1]
+        if st.user_text.rstrip(" .\u2026") != last["text"].rstrip(" .\u2026"):
+            return "", DIM                    # the words shown are not a heard phrase (robot debate)
+        return last["tag"], HEARD_COLOR.get(last["kind"], DIM)
+
+    def _draw_subtitles(self, W, H, u, now):
+        """Under the eyes: what it heard (+ what it did with it), then its reply."""
+        st = self.state
+        y = H * 0.625
+        cx, w = W / 2, W * 0.92
+        tag, c = self._heard_tag(now)
+        if tag:
+            tag = ascii_text(tag)
+            size = 2.6 * u
+            m = rl.measure_text_ex(self.font_b, tag, size, 0)
+            r = rl.Rectangle(cx - m.x / 2 - 1.4 * u, y, m.x + 2.8 * u, m.y + 0.6 * u)
+            rl.draw_rectangle_rounded(r, 1.0, 10, col(c, 45))
+            rl.draw_text_ex(self.font_b, tag, rl.Vector2(r.x + 1.4 * u, y + 0.3 * u), size, 0, col(c))
+        y += 3.6 * u
         if st.user_text:
-            y = self._text(self.font_r, f'"{st.user_text}"', 3.7 * u, col(DIM), W / 2, y, W * 0.9, 1) + 0.6 * u
+            y = self._text(self.font_r, f'"{st.user_text}"', 3.6 * u, col(mixc(DIM, WHITE, 0.3)),
+                           cx, y, w, 2) + 0.5 * u
         if st.reply_text:
-            self._text(self.font_b, st.reply_text, 4.6 * u, col(WHITE), W / 2, y, W * 0.9, 3)
+            self._text(self.font_b, st.reply_text, 4.4 * u, col(WHITE), cx, y, w, 3)
 
 
 def render_preview(state, path, size=(800, 480), seconds=1.0):

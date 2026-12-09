@@ -96,6 +96,12 @@ def main():
                                 partial_every=config.PARTIAL_EVERY_S)
             parts["listener"] = listener
 
+            from .audio import current_mic
+            name, desc = current_mic()
+            log(f"[audio] mic: {desc or 'none found'} ({name or '-'})"
+                + ("" if mic_target() else " = system default"))
+            state.mic_name = desc or name
+
             sensors = None
             if not args.no_sensors:
                 try:
@@ -145,8 +151,16 @@ def main():
                 agent.link = link = None
 
             # live transcript while you talk (not while the robot is thinking: it would steal CPU)
-            listener.on_partial = lambda t: setattr(state, "user_text", t + " …")
+            def on_partial(t):
+                state.user_text = t + " …"
+                state.heard_live, state.heard_live_t = t, time.monotonic()
+            listener.on_partial = on_partial
+            listener.on_dropped = lambda why: state.log_heard("", why, "drop")
             listener.partials_enabled = lambda: not agent.busy() and not agent.robot_debate.active
+            # Listen only when the robot is done: from the moment it starts thinking until its
+            # reply ends, the mic is ignored (no speech detection, no transcription), so all the
+            # CPU goes to the reply. (It is muted while talking anyway.) Tap the screen to stop it.
+            listener.hold = agent.busy
             # While thinking or in a robot debate, only short phrases ("stop", "stop the debate")
             # are worth transcribing: everything longer is ignored anyway, and transcribing it
             # steals CPU from the LLM (background chatter halved its speed).
@@ -156,11 +170,13 @@ def main():
             # strict turn-taking: the mic is muted while the robot talks (+ a short echo tail)
             unmute_timer = [None]
 
-            # Music mode: the mic is CLOSED while talking, so the speaker can switch to A2DP
-            # (louder, clearer). Reopening the mic afterwards switches it back to call mode.
-            from .audio import music_mode, call_mode
+            # Music mode: if the mic is the Bluetooth speaker's own, it is CLOSED while talking so
+            # the speaker can switch to A2DP (louder, clearer); reopening it switches back to call
+            # mode. With any other mic (the system default can be a USB mic) the speaker simply
+            # stays in music mode. Checked again every time, so plugging a mic in/out just works.
+            from .audio import music_mode, call_mode, uses_bt_mic
             music = bool(config.BT_AUDIO_MAC and config.BT_MUSIC_WHILE_SPEAKING)
-            listener.close_when_muted = music
+            listener.close_when_muted = music and uses_bt_mic()
             if music:
                 speaker.before_stream = lambda: music_mode(log=log)
 
@@ -169,6 +185,7 @@ def main():
                     unmute_timer[0].cancel()
                 if active:
                     listener.muted = True
+                    listener.close_when_muted = music and uses_bt_mic()
                     if music:   # start switching while the first sentence is being synthesized
                         threading.Thread(target=lambda: (time.sleep(0.15), music_mode(log=log)),
                                          name="music-mode", daemon=True).start()
@@ -194,13 +211,16 @@ def main():
                     except Exception as e:  # BT dropped / mic unplugged: reconnect and retry
                         log(f"[mic] {e}")
                         state.info = "mic disconnected - reconnecting..."
-                        if music and "only silence" in str(e):
+                        if music and uses_bt_mic() and "only silence" in str(e):
                             from .audio import reconnect_bt
                             reconnect_bt(log)     # the speaker's mic link went bad: start fresh
                         elif music:
                             call_mode(log=log)
                         if ensure_bt(log):
                             state.info = ""
+                            from .audio import current_mic
+                            name, desc = current_mic()
+                            state.mic_name = desc or name
                         else:
                             time.sleep(3)
 

@@ -144,8 +144,13 @@ WAKE_WORDS = None                  # None = the robot's name + common mishearing
 WAKE_WINDOW_S = 45
 
 # --- Audio device -------------------------------------------------------------------
-# Bluetooth speaker+mic to keep connected (None = use whatever PipeWire defaults to).
+# Bluetooth speaker to keep connected (None = use whatever PipeWire defaults to).
 BT_AUDIO_MAC = "41:42:04:5B:3E:70"   # "Pico" speaker (was AC:EF:92:E6:D6:1A, Xiaomi Sound Outdoor)
+# Mic: None = the system default mic (Settings / pavucontrol / `wpctl set-default <id>`). If that
+# is the Bluetooth speaker's mic it is switched to call mode to listen; any other mic (USB...)
+# leaves the speaker in music mode. Or name a PipeWire source to force one, e.g.
+# "bluez_input.41:42:04:5B:3E:70" (the Pico's mic). List them with: pactl list sources short
+MIC_SOURCE = None
 BT_MUSIC_WHILE_SPEAKING = True       # speak in music mode (A2DP: louder, clearer); the mic is closed while talking
 MIC_SILENT_TIMEOUT_S = 3.0           # no audio data at all for this long -> mic is gone
 

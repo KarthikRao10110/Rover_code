@@ -4,6 +4,10 @@ A Bluetooth speaker can't play in music mode (A2DP: stereo, loud, clear) while i
 use: the mic only works in call mode (HFP: 8-16 kHz, quieter). WirePlumber switches to call mode
 by itself ~0.5 s after a recording opens. So the rover closes the mic while it talks and calls
 music_mode() before the first word; reopening the mic afterwards switches back to call mode.
+
+Which mic: the system default (Settings / pavucontrol / `wpctl set-default`), unless MIC_SOURCE in
+config.py names one. Only when that mic IS the Bluetooth speaker's do we do the call/music mode
+dance; with a USB or other mic the speaker is used for sound only and stays in music mode.
 """
 
 import json
@@ -36,10 +40,12 @@ def bt_mic_present(mac=None):
 
 
 def ensure_bt(log=print, timeout=20):
-    """Connect the Bluetooth audio device if needed. Returns True when its mic is available."""
+    """Connect the Bluetooth audio device if needed. Returns True when the mic in use is available
+    (always, when the mic is not the speaker's: then the speaker is only needed for sound)."""
     if not config.BT_AUDIO_MAC:
         return True
-    if bt_connected() and bt_mic_present():
+    need_mic = uses_bt_mic()
+    if bt_connected() and (bt_mic_present() or not need_mic):
         return True
     log(f"[audio] Bluetooth audio not connected, connecting {config.BT_AUDIO_MAC}...")
     try:
@@ -49,17 +55,73 @@ def ensure_bt(log=print, timeout=20):
         pass
     end = time.monotonic() + 8
     while time.monotonic() < end:  # the PipeWire nodes appear a moment after connecting
-        if bt_connected() and bt_mic_present():
+        if bt_connected() and (bt_mic_present() or not need_mic):
             log("[audio] Bluetooth audio connected")
             return True
         time.sleep(0.5)
     log("[audio] could not connect Bluetooth audio (is the speaker on and in range?)")
-    return False
+    return not need_mic
 
 
 def mic_target():
-    """PipeWire source to record from: the BT mic if configured, else the default."""
-    return f"bluez_input.{config.BT_AUDIO_MAC}" if config.BT_AUDIO_MAC else None
+    """PipeWire source to record from: MIC_SOURCE from config.py, or None = the system default."""
+    return getattr(config, "MIC_SOURCE", None) or None
+
+
+def _run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return ""
+
+
+def _configured_default():
+    """The mic chosen in the system settings, even if it is unplugged right now."""
+    m = re.search(r'default\.configured\.audio\.source.*?"name"\s*:\s*"([^"]+)"',
+                  _run("pw-metadata", "0", "default.configured.audio.source"))
+    return m.group(1) if m else ""
+
+
+def _sources():
+    """{name: description} of the real inputs (not the ".monitor" copies of outputs)."""
+    try:
+        return {x.get("name", ""): x.get("description", "") for x in _pactl_json("list", "sources")
+                if not x.get("name", "").endswith(".monitor")}
+    except Exception:
+        return {}
+
+
+def current_mic():
+    """(name, description) of the mic being recorded from right now ("" if there is none)."""
+    name = mic_target() or _run("pactl", "get-default-source").strip()
+    src = _sources()
+    if name in src:
+        return name, src[name] or name
+    return name, ""
+
+
+_bt_cache = [0.0, True]
+
+
+def uses_bt_mic():
+    """True when the mic in use is the Bluetooth speaker's own, so it must be in call mode to
+    listen. False when the system default is another mic (USB...): the speaker stays in music mode."""
+    if not config.BT_AUDIO_MAC:
+        return False
+    forced = mic_target()
+    if forced:
+        return forced.startswith("bluez_input")
+    now = time.monotonic()
+    if now - _bt_cache[0] < 2.0:          # asked several times per sentence: cache briefly
+        return _bt_cache[1]
+    other = [n for n in _sources() if not n.startswith("bluez_input")]
+    effective = _run("pactl", "get-default-source").strip()
+    configured = _configured_default()
+    # While the speaker is in music mode its mic doesn't exist, so the effective default may be
+    # something else for a moment: the configured choice decides then.
+    result = configured.startswith("bluez_input") or effective not in other
+    _bt_cache[:] = [now, result]
+    return result
 
 
 _mode_lock = threading.Lock()
@@ -115,6 +177,8 @@ def call_mode(timeout=4.0, log=print):
     (Lyra then hears nothing at all). Safe to call repeatedly; returns True when the mic is there."""
     if not (config.BT_AUDIO_MAC and getattr(config, "BT_MUSIC_WHILE_SPEAKING", False)):
         return True
+    if not uses_bt_mic():
+        return True                               # another mic: the speaker can stay in music mode
     with _mode_lock:
         try:
             card = _card()

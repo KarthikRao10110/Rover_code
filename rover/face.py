@@ -24,6 +24,8 @@ DEBATE = (255, 159, 67)
 THINK = (170, 140, 255)
 DIM = (120, 130, 145)
 WHITE = (235, 240, 245)
+HEARD_COLOR = {"sent": (90, 230, 200), "ignored": (240, 180, 80), "stop": (235, 85, 85),
+               "wait": NORMAL, "drop": DIM, "info": DIM}
 
 
 def lerp(a, b, t):
@@ -211,8 +213,15 @@ class Face:
         f_user = self.font(4.0 * u)
         f_bot = self.font(4.8 * u)
         y = top
+        rows = list(st.heard)
+        live = st.heard_live and time.monotonic() - st.heard_live_t < 4.0
+        if live or (rows and rows[-1]["text"] and st.user_text.rstrip(" .…") == rows[-1]["text"].rstrip(" .…")):
+            tag, c = ("hearing...", NORMAL) if live else (rows[-1]["tag"], HEARD_COLOR.get(rows[-1]["kind"], DIM))
+            s = self.font(3.2 * u).render(tag, True, c)
+            scr.blit(s, s.get_rect(midtop=(W / 2, y)))
+            y += s.get_height() + 0.4 * u
         if st.user_text:
-            for line in self._wrap("“" + st.user_text + "”", f_user, W * 0.9)[-1:]:
+            for line in self._wrap("“" + st.user_text + "”", f_user, W * 0.9)[-2:]:
                 s = f_user.render(line, True, DIM)
                 scr.blit(s, s.get_rect(midtop=(W / 2, y)))
                 y += s.get_height() + 0.6 * u

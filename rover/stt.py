@@ -148,8 +148,10 @@ class Listener:
         self.last_audio = 0.0       # monotonic time of the last real mic chunk (mic really open)
         self.partial_every = partial_every
         self.on_partial = None
+        self.on_dropped = None      # on_dropped(reason): a phrase was heard but produced no text
         self.partials_enabled = lambda: True   # e.g. off while the LLM is busy (CPU)
         self.max_phrase_s = lambda: None       # skip (don't transcribe) phrases longer than this
+        self.hold = lambda: False              # True = ignore the mic for now (robot is thinking)
         self._asr_lock = threading.Lock()
         self._partial_q = queue.Queue(maxsize=1)
         threading.Thread(target=self._partial_worker, name="stt-partial", daemon=True).start()
@@ -184,12 +186,13 @@ class Listener:
                 self.vad.reset()
                 fed = 0
                 continue
-            self.level = float(np.sqrt(np.mean(chunk**2)))
             self.last_audio = time.monotonic()
-            if self.muted:
+            if self.muted or self.hold():       # not listening now: no VAD, no transcription (CPU)
+                self.level = 0.0
                 self.vad.reset()
-                fed = 0
+                fed, in_speech, preroll = 0, False, []
                 continue
+            self.level = float(np.sqrt(np.mean(chunk**2)))
             self.vad.accept_waveform(chunk)
             pos = fed % len(ring)
             ring[pos:pos + len(chunk)] = chunk[: len(ring) - pos]
@@ -227,6 +230,8 @@ class Listener:
                     seg = ring[idx].copy()
                 rms = float(np.sqrt(np.mean(seg**2)))
                 if rms < self.cfg.min_rms:
+                    if self.on_dropped:
+                        self.on_dropped("too quiet, skipped")
                     continue
                 limit = self.max_phrase_s()
                 tail = bool(limit and len(seg) / RATE > limit)
@@ -239,6 +244,8 @@ class Listener:
                     self._save(seg, text)
                 if text:
                     yield TailText(text) if tail else text
+                elif self.on_dropped:
+                    self.on_dropped("noise, no words")
 
     def _save(self, seg, text):
         try:
