@@ -32,6 +32,106 @@ DIM = (125, 135, 150)
 RED = (235, 85, 85)
 AMBER = (240, 180, 80)
 
+RING_STYLES = ["aurora", "neon", "hud", "beams", "bar"]     # config.FACE_RING_STYLE picks one
+
+# colours flowing round the "speak now" edge glow (teal -> cyan -> blue -> violet)
+FLOW = ((90, 230, 200), (70, 205, 255), (100, 128, 255), (180, 128, 255))
+
+# The "speak now" edge glow, drawn on the GPU: a bright line round the screen edge with a soft
+# glow fading inward, colours flowing round it, ripples that follow your voice, and an "ignite"
+# sweep from the bottom centre up both sides the moment the mic opens. GLSL 1.20 (raylib GL 2.1).
+RING_FS = """
+#version 120
+uniform vec2 res;
+uniform float scale;    // layout unit, px
+uniform float time;
+uniform float level;    // overall brightness 0..1
+uniform float voice;    // your voice level 0..1
+uniform float sweep;    // ignite progress 0..1 (1 = fully lit)
+uniform float wake;     // 1 = dim, plain teal (say the wake word first)
+uniform float yflip;    // 1 when drawing into a texture (preview): y runs the other way
+uniform float style;    // 0 aurora, 1 neon, 2 hud, 3 beams, 4 bar
+const float PI = 3.14159265;
+float box(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+vec3 flow(float t) {
+    vec3 c0 = vec3(0.35, 0.90, 0.78), c1 = vec3(0.27, 0.80, 1.00), c2 = vec3(0.39, 0.50, 1.00), c3 = vec3(0.71, 0.50, 1.00);
+    t = fract(t) * 4.0;
+    if (t < 1.0) return mix(c0, c1, t);
+    if (t < 2.0) return mix(c1, c2, t - 1.0);
+    if (t < 3.0) return mix(c2, c3, t - 2.0);
+    return mix(c3, c0, t - 3.0);
+}
+void main() {
+    vec2 p = gl_FragCoord.xy - res * 0.5;
+    if (yflip > 0.5) p.y = -p.y;
+    vec3 teal = vec3(0.35, 0.90, 0.78);
+    int st = int(style + 0.5);
+    float d = box(p, res * 0.5 - 1.3 * scale, (st == 2 ? 2.5 : 6.5) * scale);   // < 0 inside the line
+    float ang = atan(p.y / res.y, p.x / res.x);
+    float pos = fract(ang / (2.0 * PI) + 0.25);                  // 0 at bottom centre, round the edge
+    float rip = 1.0 + voice * 0.9 * sin(ang * 10.0 - time * 9.0) + 0.22 * sin(ang * 3.0 + time * 1.7);
+    float reach = scale * (3.2 + 4.5 * voice) * max(rip, 0.3);
+    float core = scale * (0.30 + 0.22 * voice);
+    float line = exp(-(d * d) / (core * core));
+    float glow = d < 0.0 ? exp(d / reach) : exp(-d / (0.9 * scale));
+    vec3 c = flow(ang / (2.0 * PI) + time * 0.06);
+    float a = line * 0.95 + glow * 0.42;
+    if (st == 1) {                       // neon tube: one colour, thick bloom, breathing
+        c = teal;
+        float r2 = scale * (4.0 + 3.0 * voice);
+        glow = d < 0.0 ? exp(d / r2) : exp(-d / (1.4 * scale));
+        line = exp(-(d * d) / pow(scale * (0.45 + 0.3 * voice), 2.0));
+        a = line + glow * 0.55;
+    } else if (st == 2) {                // HUD: glowing corner brackets + ticks, a scan light along the edges
+        c = vec3(0.30, 0.85, 1.0);
+        vec2 q = res * 0.5 - abs(p);                           // distance to the two nearest edges
+        float L = scale * (11.0 + 3.0 * voice);
+        float corner = 1.0 - smoothstep(L, L + 1.5, max(q.x, q.y) );
+        float tick = (1.0 - smoothstep(1.2 * scale, 1.2 * scale + 1.5, min(abs(p.x), abs(p.y)))) ;
+        float along = q.x < q.y ? p.y : p.x;                    // position along the nearest edge
+        float dashes = step(0.55, fract(along / (1.8 * scale)));
+        float scan = exp(-pow(fract(pos - time * 0.18) - 0.5, 2.0) / 0.002);
+        float m = max(corner, tick);
+        line = exp(-(d * d) / pow(scale * 0.32, 2.0));
+        glow = d < 0.0 ? exp(d / (scale * (2.5 + 4.0 * voice))) : exp(-d / scale);
+        a = (line + glow * 0.35) * m + line * 0.22 * dashes * (1.0 - m) + scan * (line * 0.9 + glow * 0.4);
+        c = mix(c, vec3(1.0), scan * 0.5);
+    } else if (st == 3) {                // beams: faint rail, two bright light beams chasing round it
+        c = vec3(0.27, 0.80, 1.0);
+        float speed = 0.22 + 0.5 * voice;
+        float b1 = fract(time * speed - pos), b2 = fract(time * speed + 0.5 - pos);
+        float tail = 0.22 + 0.1 * voice;
+        float beam = exp(-b1 / tail * 4.0) * smoothstep(0.0, 0.03, b1) + exp(-b2 / tail * 4.0) * smoothstep(0.0, 0.03, b2);
+        c = mix(c, vec3(0.71, 0.50, 1.0), clamp(min(b1, b2) / tail, 0.0, 1.0));
+        a = (line + glow * 0.45) * (0.16 + 1.3 * beam);
+        c = mix(c, vec3(1.0), clamp(beam - 0.6, 0.0, 0.6));
+    } else if (st == 4) {                // bar: a colourful wave of light rising from the bottom edge
+        float y = p.y + res.y * 0.5;                            // px above the bottom
+        float x = p.x / res.x + 0.5;
+        float wave = 0.55 + 0.25 * sin(x * 13.0 - time * 3.0) + 0.2 * sin(x * 29.0 + time * 4.1);
+        float h = scale * (3.0 + 9.0 * voice * wave + 1.6 * wave) * (1.0 - 0.6 * wake);
+        c = flow(x * 0.9 + time * 0.08);
+        a = exp(-y / h) * (0.35 + 0.65 * smoothstep(0.0, 0.08, min(x, 1.0 - x))) * 1.25 * (1.0 - 0.5 * wake);
+        a += exp(-y * y / pow(0.5 * scale, 2.0)) * 0.9;
+        line = 0.0; glow = 0.0;          // (the wake-word look below keeps the bar, not a border)
+    }
+    // ignite: lit from the bottom centre up both sides when the mic opens
+    float fromBottom = abs(atan(p.x / res.x, -p.y / res.y)) / PI;
+    float edge = sweep * 1.12;
+    float mask = st == 4 ? smoothstep(0.0, 0.15, sweep * 1.2 - abs(p.x / res.x) * 2.0 + 0.1)
+                         : 1.0 - smoothstep(edge - 0.10, edge, fromBottom);
+    float head = (sweep < 1.0 && st != 4) ? 2.2 * exp(-pow((fromBottom - edge + 0.05) / 0.035, 2.0)) : 0.0;
+    c = mix(c, teal, wake);
+    if (st != 4) a = mix(a, line * 0.9 + glow * 0.1, wake);
+    c = mix(c, vec3(1.0), clamp(line * 0.35 + head * 0.35, 0.0, 1.0) * (st == 4 ? 0.0 : 1.0));
+    a = a * mask + head * (line + 0.4 * glow);
+    // fade out well before the edge strips end (they are 16 units wide), so no hard edges
+    float depth = st == 4 ? p.y + res.y * 0.5 : -d;
+    a *= 1.0 - smoothstep(9.0 * scale, 15.0 * scale, depth);
+    gl_FragColor = vec4(c, clamp(a * level, 0.0, 1.0));
+}
+"""
+
 # under the eyes: colour of the tag that says what happened to what it heard
 HEARD_COLOR = {"sent": LISTEN, "ignored": AMBER, "stop": RED, "wait": NORMAL, "drop": DIM, "info": DIM}
 # mic status line at the top of the panel, from state.ear
@@ -143,6 +243,16 @@ class FaceRL:
         self.ring_ready = False           # was it ready last frame (to start the sweep)
         self.sweep_t = -10.0              # when it last became ready: two light trails race round
         self._perim = (None, [])          # cached outline points for the current screen size
+        self.flip_y = False               # True when rendering into a texture (render_preview)
+        self.ring_shader = None
+        try:
+            sh = rl.load_shader_from_memory(rl.ffi.NULL, RING_FS)
+            if sh.id and sh.id != rl.rl_get_shader_id_default():
+                self.ring_shader = sh
+                self.ring_loc = {k: rl.get_shader_location(sh, k) for k in
+                                 ("res", "scale", "time", "level", "voice", "sweep", "wake", "yflip", "style")}
+        except Exception:
+            pass                          # no shaders: the plain border below is drawn instead
 
     # ------------------------------------------------------------ loop ----------
     def run(self):
@@ -405,6 +515,39 @@ class FaceRL:
             rl.draw_line_ex(rl.Vector2(x, y), rl.Vector2(x2, y2), 0.75 * u * (0.3 + 0.7 * f),
                             col(mixc(color, WHITE, 0.7 * f), int(255 * a)))
 
+    def _ring_gpu(self, W, H, u, now, level, voice, sweep, wake):
+        sh, loc = self.ring_shader, self.ring_loc
+        f = rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT
+        rl.set_shader_value(sh, loc["res"], rl.Vector2(W, H), rl.ShaderUniformDataType.SHADER_UNIFORM_VEC2)
+        style = RING_STYLES.index(getattr(config, "FACE_RING_STYLE", "bar")) \
+            if getattr(config, "FACE_RING_STYLE", "bar") in RING_STYLES else RING_STYLES.index("bar")
+        for k, v in (("scale", u), ("time", now % 1000.0), ("level", level), ("voice", voice),
+                     ("sweep", sweep), ("wake", wake), ("yflip", 1.0 if self.flip_y else 0.0),
+                     ("style", float(style))):
+            rl.set_shader_value(sh, loc[k], rl.ffi.new("float *", v), f)
+        T = int(16 * u)                    # only the edge strips need the shader (cheap)
+        rl.begin_blend_mode(rl.BlendMode.BLEND_ADDITIVE)
+        rl.begin_shader_mode(sh)
+        rl.draw_rectangle(0, 0, W, T, rl.WHITE)
+        rl.draw_rectangle(0, H - T, W, T, rl.WHITE)
+        rl.draw_rectangle(0, T, T, H - 2 * T, rl.WHITE)
+        rl.draw_rectangle(W - T, T, T, H - 2 * T, rl.WHITE)
+        rl.end_shader_mode()
+        rl.end_blend_mode()
+
+    def _ring_plain(self, W, H, u, now, dt, level, voice, ready):
+        """Fallback without shaders: a thin line with a soft glow fading inward."""
+        c = LISTEN
+        b, core = round(1.2 * u), max(2.0, round(0.5 * u * (1 + 0.6 * voice)))
+        reach = 4.5 * u * (1 + 0.5 * voice)
+        for i in range(int(reach)):
+            a = 0.30 * math.exp(-3.2 * i / reach) * level
+            self._rounded_band(W, H, u, b + core + i, 1.0, col(c, int(255 * min(1.0, a))))
+        self._rounded_band(W, H, u, b, core, col(mixc(c, WHITE, 0.25), int(255 * min(1.0, 0.95 * level))))
+        if ready:
+            self.orbit = (getattr(self, "orbit", 0.0) + dt * (0.09 + 0.25 * voice)) % 1.0
+            self._comet(self._outline(W, H, u), self.orbit, 0.10, c, 0.55 * self.ring, u)
+
     def _draw_ready_ring(self, W, H, u, now, dt):
         st = self.state
         ear = getattr(st, "ear", "")
@@ -420,48 +563,44 @@ class FaceRL:
         voice = self.mic if ear == "hearing" else 0.0
         breathe = 0.82 + 0.18 * math.sin(now * 2.2)
         level = self.ring * (breathe if ear != "hearing" else 1.0) * (1 + 0.45 * voice)
-        c = LISTEN
-        # a thin bright line with a soft glow fading inward (thin steps = smooth) and a little outward
-        b, core, step = round(1.2 * u), max(2.0, round(0.5 * u * (1 + 0.6 * voice))), 1.0
-        reach = 4.5 * u * (1 + 0.5 * voice)                  # how far the glow fades in, px
-        for i in range(int(reach)):
-            a = 0.30 * math.exp(-3.2 * i / reach) * level
-            self._rounded_band(W, H, u, b + core + i, step, col(c, int(255 * min(1.0, a))))
-        for i in range(1, int(b)):
-            a = 0.30 * math.exp(-3.0 * i / b) * level
-            self._rounded_band(W, H, u, b - i, step, col(c, int(255 * min(1.0, a))))
-        self._rounded_band(W, H, u, b, core, col(mixc(c, WHITE, 0.25), int(255 * min(1.0, 0.95 * level))))
-        pts = self._outline(W, H, u)
-        # becoming ready: two trails race from the bottom centre round both sides to the top
-        s = (now - self.sweep_t) / 0.75
-        if 0 <= s <= 1.0:
-            e = 1 - (1 - s) ** 3
-            for direction in (1, -1):
-                pos = (0.5 * e * direction) % 1.0
-                self._comet(pts, pos, 0.16, c, self.ring * (1 - 0.6 * s), u, direction)
-        elif ready:
-            # one slow light circling while it listens; faster while it hears you
-            self.orbit = (getattr(self, "orbit", 0.0) + dt * (0.09 + 0.25 * voice)) % 1.0
-            self._comet(pts, self.orbit, 0.10, c, 0.55 * self.ring, u)
-        # a small label, top centre (the debate banner lives there in debate mode)
+        sweep = min(1.0, max(0.0, (now - self.sweep_t) / 0.8))
+        sweep = 1 - (1 - sweep) ** 3 if ready else 1.0
+        if self.ring_shader:
+            self._ring_gpu(W, H, u, now, level, voice, sweep, 0.0 if ready else 1.0)
+        else:
+            self._ring_plain(W, H, u, now, dt, level, voice, ready)
+        # a small HUD label, top centre (the debate banner lives there in debate mode)
         if st.mode != "debate":
             name = config.ROBOT_NAME
-            label = {"listening": "SPEAK NOW", "hearing": "LISTENING..."}.get(ear, f'SAY "{name.upper()}" TO TALK')
-            size = 2.6 * u
-            m = rl.measure_text_ex(self.font_b, label, size, 0)
-            dot = 1.0 * u
-            pw = m.x + 3 * u + 2.2 * dot
-            pr = rl.Rectangle(W / 2 - pw / 2, 2.2 * u, pw, m.y + 1.2 * u)
+            label = {"listening": "SPEAK NOW", "hearing": "LISTENING"}.get(ear, f'SAY "{name.upper()}" TO TALK')
+            size, spacing = 2.5 * u, 0.32 * u
+            m = rl.measure_text_ex(self.font_b, label, size, spacing)
+            eq = 5 * 0.55 * u + 4 * 0.45 * u           # width of the voice bars
+            pad = 1.8 * u
+            pw = pad + eq + 1.4 * u + m.x + pad
+            ph = m.y + 1.4 * u
+            pr = rl.Rectangle(W / 2 - pw / 2, 2.4 * u, pw, ph)
             a = min(1.0, self.ring / (1.0 if ready else 0.32))
-            rl.draw_rectangle_rounded(pr, 1.0, 12, col(BG, int(200 * a)))
-            rl.draw_rectangle_rounded(pr, 1.0, 12, col(c, int((40 if ready else 14) * a)))
-            rl.draw_rectangle_rounded_lines_ex(pr, 1.0, 12, max(1.0, 0.22 * u), col(c, int((200 if ready else 90) * a)))
-            dx, dy = pr.x + 1.5 * u + dot, pr.y + pr.height / 2
-            if ready:
-                rl.draw_circle_gradient(rl.Vector2(dx, dy), dot * (2.2 + 1.5 * voice), col(c, int(90 * a)), col(c, 0))
-            rl.draw_circle_v(rl.Vector2(dx, dy), dot * (1 + 0.5 * voice), col(c, int((255 if ready else 120) * a)))
-            rl.draw_text_ex(self.font_b, label, rl.Vector2(dx + 1.2 * dot + 0.8 * u, pr.y + 0.6 * u), size, 0,
-                            col(WHITE if ready else DIM, int(235 * a)))
+            t = now
+            tint = FLOW[int(t * 0.25) % 4] if ready else LISTEN
+            tint = mixc(tint, FLOW[(int(t * 0.25) + 1) % 4], (t * 0.25) % 1.0) if ready else tint
+            rl.draw_rectangle_rounded(pr, 1.0, 16, col(BG, int(215 * a)))           # dark glass
+            rl.draw_rectangle_gradient_h(int(pr.x + ph / 2), int(pr.y), int(pr.width - ph), int(ph),
+                                         col(tint, int(30 * a)), col(BG, 0))
+            rl.draw_rectangle_rounded_lines_ex(pr, 1.0, 16, max(1.0, 0.2 * u), col(tint, int((190 if ready else 80) * a)))
+            # live voice bars (calm wave while waiting, jump with your voice)
+            bx, by = pr.x + pad, pr.y + ph / 2
+            for k in range(5):
+                if ready:
+                    w = 0.35 + 0.65 * abs(math.sin(t * (3.0 + 4 * voice) + k * 1.1))
+                    hgt = ph * 0.22 + ph * 0.48 * w * (0.35 + 0.65 * min(1.0, voice * 1.6 + 0.25))
+                else:
+                    hgt = 0.5 * u
+                x = bx + k * (0.55 * u + 0.45 * u)
+                r = rl.Rectangle(x, by - hgt / 2, 0.55 * u, hgt)
+                rl.draw_rectangle_rounded(r, 1.0, 6, col(mixc(tint, WHITE, 0.3), int((240 if ready else 110) * a)))
+            rl.draw_text_ex(self.font_b, label, rl.Vector2(bx + eq + 1.4 * u, pr.y + 0.7 * u), size, spacing,
+                            col(WHITE if ready else DIM, int(240 * a)))
 
     def _draw_mouth(self, mx, my, u, now):
         st = self.state

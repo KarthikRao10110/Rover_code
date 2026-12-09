@@ -138,6 +138,9 @@ TTS_GAIN = 3.0                     # loudness boost via soft limiter (1 = off, 3
 TTS_RHYTHM = 1.0                   # timing variation between sounds (Piper noise_w; voice default 0.8)
 CONTINUATION_WAIT_S = 1.5          # unfinished-sounding phrase: wait this long for the rest
 POST_SPEECH_MUTE_S = 0.6           # keep the mic muted briefly after talking (Bluetooth delay + echo tail)
+# "speak now" cue on the face, lit only while the mic really hears you: "bar" (colour wave
+# along the bottom edge), "aurora", "neon", "hud" or "beams". Try them: python -m tools.face_demo
+FACE_RING_STYLE = "bar"
 
 ROBOT_NAME = "Lyra"                # each robot sets its own in rover/local_config.py
 # Wake word: in normal conversation the robot only answers when its name is in the sentence,
