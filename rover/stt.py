@@ -32,7 +32,7 @@ class TailText(str):
 
 @dataclass
 class ListenerConfig:
-    mic_target: str | None = None    # PipeWire source; None = system default mic
+    mic_target: object = None        # PipeWire source name, a function returning one, or None = default
     vad_threshold: float = 0.5       # speech probability threshold (raise in noisy rooms)
     min_silence: float = 0.9         # seconds of silence that ends a phrase (agent joins unfinished ones)
     min_speech: float = 0.25         # ignore blips shorter than this
@@ -173,7 +173,8 @@ class Listener:
     def utterances(self, chunks=None):
         """Yield one transcript per spoken phrase. `chunks` defaults to the live mic."""
         chunks = chunks if chunks is not None else mic_chunks(
-            self.cfg.mic_target, self.cfg.silent_timeout,
+            self.cfg.mic_target() if callable(self.cfg.mic_target) else self.cfg.mic_target,
+            self.cfg.silent_timeout,
             paused=lambda: self.muted and self.close_when_muted)
         self._phrase_gen = 0
         preroll, live, in_speech, since_partial = [], [], False, 0.0

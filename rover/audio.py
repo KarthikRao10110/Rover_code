@@ -64,8 +64,20 @@ def ensure_bt(log=print, timeout=20):
 
 
 def mic_target():
-    """PipeWire source to record from: MIC_SOURCE from config.py, or None = the system default."""
-    return getattr(config, "MIC_SOURCE", None) or None
+    """PipeWire source to record from: MIC_SOURCE from config.py, or None = the system default.
+    If the system default is not a real mic (a ".monitor" of an output, or an output picked by
+    mistake in the desktop sound menu - a USB audio dongle offers both), recording it gives only
+    silence and the rover would wrongly blame the Bluetooth speaker and keep reconnecting it.
+    Then a real mic is picked instead: an external (USB...) one first, else the speaker's own."""
+    forced = getattr(config, "MIC_SOURCE", None)
+    if forced:
+        return forced
+    default = _run("pactl", "get-default-source").strip()
+    real = _sources()
+    if not default or default in real or _configured_default().startswith("bluez_input"):
+        return None     # a real mic, or the speaker's own mic (gone while in music mode): as before
+    external = [n for n in real if not n.startswith("bluez_input")]
+    return (external or list(real) or [None])[0]
 
 
 def _run(*cmd):
@@ -108,7 +120,7 @@ def uses_bt_mic():
     listen. False when the system default is another mic (USB...): the speaker stays in music mode."""
     if not config.BT_AUDIO_MAC:
         return False
-    forced = mic_target()
+    forced = getattr(config, "MIC_SOURCE", None)
     if forced:
         return forced.startswith("bluez_input")
     now = time.monotonic()
@@ -119,7 +131,10 @@ def uses_bt_mic():
     configured = _configured_default()
     # While the speaker is in music mode its mic doesn't exist, so the effective default may be
     # something else for a moment: the configured choice decides then.
-    result = configured.startswith("bluez_input") or effective not in other
+    if other and not configured.startswith("bluez_input") and effective not in _sources():
+        result = False      # default is not a real mic: mic_target() records the external one
+    else:
+        result = configured.startswith("bluez_input") or effective not in other
     _bt_cache[:] = [now, result]
     return result
 

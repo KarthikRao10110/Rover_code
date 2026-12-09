@@ -88,7 +88,7 @@ def main():
 
             state.info = "loading ears..."
             from .stt import Listener, ListenerConfig
-            listener = Listener(ListenerConfig(mic_target=mic_target(),
+            listener = Listener(ListenerConfig(mic_target=mic_target,   # re-checked each time the mic opens
                                                threads=config.STT_THREADS,
                                                silent_timeout=config.MIC_SILENT_TIMEOUT_S,
                                                save_dir=os.path.join(LOG_DIR, "utterances")
