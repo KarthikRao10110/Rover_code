@@ -29,6 +29,8 @@ LISTEN = (90, 230, 200)
 SAD = (110, 140, 220)
 WHITE = (238, 242, 247)
 DIM = (125, 135, 150)
+RED = (235, 85, 85)
+
 
 # expression -> eye parameters
 #   w,h: size multipliers   top: top-lid closure 0..1   tilt: lid slope (+ = angry, - = sad)
@@ -38,6 +40,12 @@ EXPR = {
     "neutral":    dict(w=1.00, h=1.00, top=0.00, tilt=0.00, happy=0.00, lx=0.0, ly=0.0, asym=0.0, smile=0.35),
     "happy":      dict(w=1.05, h=0.95, top=0.00, tilt=0.00, happy=0.30, lx=0.0, ly=0.0, asym=0.0, smile=0.9),
     "listening":  dict(w=1.04, h=1.10, top=0.00, tilt=-0.05, happy=0.0, lx=0.0, ly=0.05, asym=0.0, smile=0.25),
+    # hearing you right now: big eyes, head tilted toward you
+    "hearing":    dict(w=1.08, h=1.16, top=0.00, tilt=-0.08, happy=0.0, lx=0.0, ly=0.04, asym=0.14, smile=0.3),
+    # mic open, waiting for you to talk: bright eyes looking straight at you
+    "attentive":  dict(w=1.05, h=1.06, top=0.00, tilt=-0.02, happy=0.08, lx=0.0, ly=0.0, asym=0.0, smile=0.5),
+    # only answers to its name: relaxed, lids half down, eyes wander
+    "dozy":       dict(w=1.00, h=0.94, top=0.30, tilt=-0.03, happy=0.0, lx=0.0, ly=0.1, asym=0.0, smile=0.25),
     "thinking":   dict(w=0.95, h=0.80, top=0.18, tilt=0.05, happy=0.0, lx=0.55, ly=-0.55, asym=0.12, smile=0.0),
     "speaking":   dict(w=1.02, h=1.00, top=0.02, tilt=0.00, happy=0.00, lx=0.0, ly=0.0, asym=0.0, smile=0.4),
     "determined": dict(w=1.05, h=0.92, top=0.30, tilt=0.42, happy=0.0, lx=0.0, ly=0.0, asym=0.0, smile=-0.1),
@@ -74,8 +82,13 @@ def ascii_text(t):
 
 
 class FaceRL:
-    def __init__(self, state, on_interrupt, on_quit, fullscreen=True, size=(800, 480), on_brain=None):
+    def __init__(self, state, on_interrupt, on_quit, fullscreen=True, size=(800, 480), on_brain=None,
+                 on_stop_debate=None, on_reset=None):
         self.state = state
+        self.on_reset = on_reset          # hidden RESET button, top left: clear the conversation
+        self.reset_rect = None
+        self.on_stop_debate = on_stop_debate   # STOP DEBATE button / D key: back to normal chat
+        self.stop_rect = None
         self.on_interrupt = on_interrupt
         self.on_brain = on_brain          # BRAIN button / B key: switch the language model
         self.brain_rect = None            # where the BRAIN button was drawn (for taps)
@@ -127,9 +140,15 @@ class FaceRL:
                 self.fullscreen = not self.fullscreen
             if rl.is_key_pressed(rl.KeyboardKey.KEY_B) and self.on_brain:
                 self.on_brain()
+            if rl.is_key_pressed(rl.KeyboardKey.KEY_D) and self.on_stop_debate and self.state.mode == "debate":
+                self.on_stop_debate()
             if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
-                r = self.brain_rect
-                if r and self.on_brain and rl.check_collision_point_rec(rl.get_mouse_position(), r):
+                r, sr = self.brain_rect, self.stop_rect
+                if self.on_reset and self._over_reset():
+                    self.on_reset()      # hidden top-left button: start a fresh conversation
+                elif sr and self.on_stop_debate and rl.check_collision_point_rec(rl.get_mouse_position(), sr):
+                    self.on_stop_debate()  # tap STOP DEBATE (works in a window too)
+                elif r and self.on_brain and rl.check_collision_point_rec(rl.get_mouse_position(), r):
                     self.on_brain()      # tap the BRAIN button (works in a window too)
                 elif self.fullscreen:
                     self.on_interrupt()  # tap anywhere else on the screen
@@ -161,11 +180,18 @@ class FaceRL:
             return "determined" if debate else "thinking"
         if st.status == "speaking":
             return "debating" if debate else "speaking"
-        if st.status == "listening":
-            return "determined" if debate else "listening"
+        ear = getattr(st, "ear", "")
+        if st.status == "listening" or ear == "hearing":
+            return "determined" if debate else "hearing"
+        if debate:
+            return "determined"
         if now < self.happy_until:
             return "happy"
-        return "determined" if debate else "neutral"
+        if ear == "listening":
+            return "attentive"
+        if ear == "wake":
+            return "dozy"
+        return "neutral"
 
     def _update(self, dt, now):
         st = self.state
@@ -178,8 +204,12 @@ class FaceRL:
         base = DEBATE if st.mode == "debate" else NORMAL
         if st.status == "thinking":
             base = mixc(base, THINK, 0.2 if st.mode == "debate" else 0.55)
-        elif st.status == "listening" and st.mode != "debate":
-            base = mixc(base, LISTEN, 0.5)
+        elif st.mode != "debate" and (st.status == "listening" or getattr(st, "ear", "") == "hearing"):
+            base = mixc(base, LISTEN, 0.7)        # hearing you: green-teal
+        elif st.mode != "debate" and getattr(st, "ear", "") == "listening":
+            base = mixc(base, LISTEN, 0.3)        # ready for you to talk
+        elif st.mode != "debate" and getattr(st, "ear", "") == "wake":
+            base = mixc(base, BG, 0.3)            # waiting for its name: dimmer
         elif expr == "sad":
             base = SAD
         self.color = tuple(ease(self.color[i], base[i], dt, 6.0) for i in range(3))
@@ -192,13 +222,13 @@ class FaceRL:
         self.blink = math.sin(math.pi * b) if 0 <= b <= 1 else 0.0
 
         # gaze: expression gaze + small saccades while idle
-        if st.status in ("idle",) and now >= self.next_glance:
+        if st.status in ("idle",) and getattr(st, "ear", "") != "listening" and now >= self.next_glance:
             self.gaze_target = [random.uniform(-0.45, 0.45), random.uniform(-0.25, 0.25)]
             if random.random() < 0.35:
                 self.gaze_target = [0.0, 0.0]
             self.next_glance = now + random.uniform(1.2, 3.5)
-        elif st.status != "idle":
-            self.gaze_target = [0.0, 0.0]
+        elif st.status != "idle" or getattr(st, "ear", "") == "listening":
+            self.gaze_target = [0.0, 0.0]         # looking right at you
         self.gaze = [ease(self.gaze[i], self.gaze_target[i], dt, 14.0) for i in range(2)]
 
         # mouth: viseme shape while speaking
@@ -263,7 +293,8 @@ class FaceRL:
         # soft halo behind the face
         rl.draw_circle_gradient(rl.Vector2(cx, cy), 42 * u, col(self.color, 26), col(BG, 0))
 
-        eye_w, eye_h = 17 * u * p["w"], 23 * u * p["h"]
+        hearing = st.mode != "debate" and (st.status == "listening" or getattr(st, "ear", "") == "hearing")
+        eye_w, eye_h = 17 * u * p["w"], 23 * u * p["h"] * (1 + (0.12 * self.mic if hearing else 0))
         gap = 14.5 * u
         gx = (self.gaze[0] + p["lx"]) * 4.5 * u
         gy = (self.gaze[1] + p["ly"]) * 4.0 * u
@@ -347,13 +378,55 @@ class FaceRL:
             y += size * 1.12
         return y
 
+    def _draw_stop_button(self, W, u):
+        """Top right while debating: tap to stop the debate and go back to normal chat."""
+        label = "STOP DEBATE"
+        size = 3.2 * u
+        m = rl.measure_text_ex(self.font_b, label, size, 0)
+        pad = 2.2 * u
+        r = rl.Rectangle(W - m.x - 2 * pad - 1.6 * u, 1.6 * u, m.x + 2 * pad, m.y + 2.0 * u)
+        self.stop_rect = rl.Rectangle(r.x - 2 * u, 0, W - r.x + 2 * u, r.y + r.height + 2 * u)
+        rl.draw_rectangle_rounded(r, 0.5, 12, col(RED, 215))
+        rl.draw_text_ex(self.font_b, label, rl.Vector2(r.x + pad, r.y + 1.0 * u), size, 0, col(WHITE))
+        return r.x
+
+    def _reset_zone(self, u):
+        """Top-left corner where the RESET button appears when the mouse is over it."""
+        return rl.Rectangle(0, 0, 22 * u, 11 * u)
+
+    def _over_reset(self):
+        return bool(self.reset_rect) and rl.check_collision_point_rec(rl.get_mouse_position(), self.reset_rect)
+
+    def _draw_reset_button(self, u):
+        """Small RESET button, top left, drawn only while the mouse hovers there."""
+        self.reset_rect = self._reset_zone(u) if self.on_reset else None
+        if not self._over_reset():
+            return
+        label = "RESET CHAT"
+        size = 2.6 * u
+        m = rl.measure_text_ex(self.font_b, label, size, 0)
+        pad = 1.6 * u
+        r = rl.Rectangle(1.6 * u, 1.6 * u, m.x + 2 * pad, m.y + 1.4 * u)
+        pressed = rl.is_mouse_button_down(rl.MouseButton.MOUSE_BUTTON_LEFT)
+        rl.draw_rectangle_rounded(r, 1.0, 12, col(self.color, 110 if pressed else 60))
+        rl.draw_rectangle_rounded_lines_ex(r, 1.0, 12, max(1.0, 0.25 * u), col(self.color, 200))
+        rl.draw_text_ex(self.font_b, label, rl.Vector2(r.x + pad, r.y + 0.7 * u), size, 0, col(WHITE, 230))
+
     def _draw_header(self, W, H, u):
         st = self.state
+        self._draw_reset_button(u)
+        left = 0
+        right = W
+        if st.mode == "debate" and self.on_stop_debate:
+            right = self._draw_stop_button(W, u)
+        else:
+            self.stop_rect = None
         if st.mode == "debate":
             label = "DEBATE" + (f"  ·  {st.debate_topic}" if st.debate_topic else "")
             label = ascii_text(label).replace("·", "-")
             size = 3.8 * u
-            while rl.measure_text_ex(self.font_b, label, size, 0).x > W * 0.86 and len(label) > 10:
+            room = 2 * min(W / 2 - left, right - W / 2) - 8 * u   # centred between the pill and the button
+            while rl.measure_text_ex(self.font_b, label, size, 0).x > room and len(label) > 10:
                 label = label[:-4] + "..."
             m = rl.measure_text_ex(self.font_b, label, size, 0)
             r = rl.Rectangle(W / 2 - m.x / 2 - 2.4 * u, 1.6 * u, m.x + 4.8 * u, m.y + 1.2 * u)

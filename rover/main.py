@@ -54,6 +54,14 @@ def main():
         if "agent" in parts:
             parts["agent"].interrupt("screen/space bar")
 
+    def stop_debate():                       # STOP DEBATE button on the face / D key
+        if "agent" in parts:
+            parts["agent"].end_debate("screen button")
+
+    def reset_chat():                        # hidden RESET button, top left (shows on hover)
+        if "agent" in parts and state.status != "starting":
+            parts["agent"].reset_conversation()
+
     def switch_brain():                      # BRAIN button on the face / B key
         if "agent" in parts and state.status != "starting":
             parts["agent"].switch_brain()
@@ -186,7 +194,10 @@ def main():
                     except Exception as e:  # BT dropped / mic unplugged: reconnect and retry
                         log(f"[mic] {e}")
                         state.info = "mic disconnected - reconnecting..."
-                        if music:
+                        if music and "only silence" in str(e):
+                            from .audio import reconnect_bt
+                            reconnect_bt(log)     # the speaker's mic link went bad: start fresh
+                        elif music:
                             call_mode(log=log)
                         if ensure_bt(log):
                             state.info = ""
@@ -204,6 +215,22 @@ def main():
             state.info = f"startup failed: {e}"
 
     # ---------------------------------------------------- live status for the face --
+    def ear_state(sp, li, ag):
+        """What the on-screen ear indicator shows: can the robot hear the user right now?"""
+        if not (sp and li and ag) or state.status == "starting":
+            return ""
+        if sp.speaking():
+            return "speaking"                # mic off while talking: tap the screen to stop
+        if not li.mic_open:
+            return "opening"                 # mic switching back on after talking
+        if ag.robot_debate.active:
+            return "debate"
+        if ag.busy():
+            return "busy"
+        if li.hearing_speech:
+            return "hearing"
+        return "listening" if ag.awake() else "wake"
+
     def status_loop():
         while state.alive:
             sp, li, ag, ro = parts.get("speaker"), parts.get("listener"), parts.get("agent"), parts.get("rover")
@@ -216,6 +243,7 @@ def main():
                     state.status = "listening"
                 else:
                     state.status = "idle"
+            state.ear = ear_state(sp, li, ag)
             state.mouth = sp.mouth_level() if sp else 0.0
             state.viseme = sp.viseme() if sp and hasattr(sp, "viseme") else "rest"
             if sp:
@@ -237,13 +265,13 @@ def main():
                 try:
                     from .face_rl import FaceRL
                     face = FaceRL(state, on_interrupt=interrupt, on_quit=shutdown, fullscreen=not args.windowed,
-                                  on_brain=switch_brain)
+                                  on_brain=switch_brain, on_stop_debate=stop_debate, on_reset=reset_chat)
                 except Exception as e:
                     log(f"[face] raylib face failed ({e}); using the simple face")
             if face is None:
                 from .face import Face
                 face = Face(state, on_interrupt=interrupt, on_quit=shutdown, fullscreen=not args.windowed,
-                            on_brain=switch_brain)
+                            on_brain=switch_brain, on_stop_debate=stop_debate, on_reset=reset_chat)
             face.run()
     finally:
         state.alive = False

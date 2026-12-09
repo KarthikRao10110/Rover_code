@@ -74,8 +74,7 @@ class RobotDebate:
         self._begin(topic, side, rounds, host=True)
         sp = self.agent.speaker
         sp.new_turn()
-        sp.say(f"Debate time! Today's topic is: {topic}. I will argue {side}, and {self.peer} will argue "
-               f"{other(side)}. I'll start.")
+        sp.say(f"Debate time on {topic}, I argue {side} and {self.peer} argues {other(side)}.")
         self._spawn(0, None)
         return f"ok: debate started, I argue {side}"
 
@@ -128,7 +127,7 @@ class RobotDebate:
                 self._last_heard = time.monotonic()
             elif time.monotonic() - self._last_heard > TURN_TIMEOUT_S:
                 self.log("no reply from the other robot, giving up")
-                self.agent.speaker.say(f"I haven't heard back from {self.peer}, so let's end the debate here.")
+                self.agent.speaker.say(f"{self.peer} isn't answering, so let's stop here.")
                 self.stop(notify_peer=True, reason="timeout")
 
     # ---- messages from the other robot (link thread) ------------------------------------
@@ -198,7 +197,7 @@ class RobotDebate:
             return self._cond.wait_for(lambda: gen != self._gen or self._spoken >= t - 1, timeout)
 
     def _take_turn(self, t, opponent_text, gen):
-        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence
+        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence, strip_label
         a, sp = self.agent, self.agent.speaker
         self.history.append({"role": "user", "content": self._message(t, opponent_text)})
         convo = self.history[-8:]
@@ -230,14 +229,16 @@ class RobotDebate:
                     sentences, buf = split_sentences(buf, first, clauses=False)
                     done = False
                     for s in sentences:
-                        if not RE_TOOL_LEAK.search(s):
+                        if not said and not pending:
+                            s = strip_label(s)    # no "Nova: ..." label / own name in front
+                        if s and not RE_TOOL_LEAK.search(s):
                             pending.append(s)
                             first = False
                             if turn_complete(said + pending):
                                 done = True       # one sentence per turn (a short lead-in doesn't count)
                                 break
-                    flush()
-                    if done:
+                    if done:             # speak the whole turn at once (no gap mid-turn)
+                        flush()
                         a.llm.cancel()
                         buf = ""
                         break
@@ -253,6 +254,8 @@ class RobotDebate:
         if gen != self._gen:
             return
         tail = buf.strip()
+        if not said and not pending:
+            tail = strip_label(tail)
         if clean_for_speech(tail):
             if re.search(r"[.!?]$", tail) or finish != "length":
                 pending.append(tail if re.search(r"[.!?]$", tail) else tail + ".")
@@ -268,7 +271,7 @@ class RobotDebate:
 
         # let the other robot start thinking now, while I'm still talking
         if t + 1 < self.total and not a.link.send({"type": "turn", "turn": t, "text": text}):
-            sp.say(f"I lost contact with {self.peer}, so let's stop the debate here.")
+            sp.say(f"I lost contact with {self.peer}, so let's stop here.")
             self.stop(reason="lost contact")
             return
         # render my audio now, while the other robot is still talking, so I start the moment it stops
@@ -300,7 +303,6 @@ class RobotDebate:
         while sp.speaking():
             time.sleep(0.1)
         sp.new_turn()
-        sp.say(f"And that's the end of our debate on: {self.topic}. Thank you, {self.peer}, "
-               f"and thank you all for listening. Now it's your turn to decide: who won?")
+        sp.say(f"That's our debate, thanks {self.peer}, now you decide who won!")
         self.agent.link.send({"type": "end", "reason": "finished"}, tries=2)
         self.stop(reason="finished")

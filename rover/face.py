@@ -35,8 +35,10 @@ def mix(c1, c2, t):
 
 
 class Face:
-    def __init__(self, state, on_interrupt, on_quit, fullscreen=True, size=(800, 480), on_brain=None):
+    def __init__(self, state, on_interrupt, on_quit, fullscreen=True, size=(800, 480), on_brain=None,
+                 on_stop_debate=None, on_reset=None):
         self.on_brain = on_brain          # B key: switch the language model
+        self.on_stop_debate = on_stop_debate   # D key: stop the debate, back to normal chat
         self.state = state
         self.on_interrupt = on_interrupt
         self.on_quit = on_quit
@@ -78,6 +80,8 @@ class Face:
                         self.on_interrupt()
                     elif ev.key == pygame.K_b and self.on_brain:
                         self.on_brain()
+                    elif ev.key == pygame.K_d and self.on_stop_debate and self.state.mode == "debate":
+                        self.on_stop_debate()
                     elif ev.key == pygame.K_f:
                         self.fullscreen = not self.fullscreen
                         pygame.display.set_mode((0, 0) if self.fullscreen else (800, 480),

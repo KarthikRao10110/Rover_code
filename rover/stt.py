@@ -24,6 +24,12 @@ RING_S = 70       # seconds of recent audio kept for that
 MODELS = "models"
 
 
+class TailText(str):
+    """Transcript of only the last few seconds of a phrase that was too long to transcribe while
+    busy. The agent uses it only to catch "Lyra, stop" said at the end."""
+    tail = True
+
+
 @dataclass
 class ListenerConfig:
     mic_target: str | None = None    # PipeWire source; None = system default mic
@@ -57,6 +63,11 @@ def make_vad(cfg: ListenerConfig):
     c.sample_rate = RATE
     c.num_threads = 1
     return sherpa_onnx.VoiceActivityDetector(c, buffer_size_in_seconds=60)
+
+
+# The Pico speaker's mic gates a quiet room to exact zeros, so a few seconds of digital silence
+# is normal there; only a much longer stretch means the speaker is stuck in music mode.
+ZERO_EXTRA_S = 12.0
 
 
 def mic_chunks(target=None, silent_timeout=3.0, paused=None, grace=4.0):
@@ -115,8 +126,8 @@ def mic_chunks(target=None, silent_timeout=3.0, paused=None, grace=4.0):
                 continue                          # paused mid-read: drop the partial chunk
             if buf.count(0) != len(buf):
                 live_by = time.monotonic() + silent_timeout   # a real mic always has a little noise
-            elif time.monotonic() > live_by:
-                raise RuntimeError(f"microphone sends only silence for {silent_timeout:.0f} s "
+            elif time.monotonic() > live_by + ZERO_EXTRA_S:
+                raise RuntimeError(f"microphone sends only silence for {silent_timeout + ZERO_EXTRA_S:.0f} s "
                                    "(Bluetooth speaker stuck in music mode?)")
             yield np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
     finally:
@@ -134,6 +145,7 @@ class Listener:
         self.close_when_muted = False  # True: close the recording while muted (BT music mode)
         self.last_stats = {}
         self.level = 0.0            # live mic loudness (RMS) for the face
+        self.last_audio = 0.0       # monotonic time of the last real mic chunk (mic really open)
         self.partial_every = partial_every
         self.on_partial = None
         self.partials_enabled = lambda: True   # e.g. off while the LLM is busy (CPU)
@@ -173,6 +185,7 @@ class Listener:
                 fed = 0
                 continue
             self.level = float(np.sqrt(np.mean(chunk**2)))
+            self.last_audio = time.monotonic()
             if self.muted:
                 self.vad.reset()
                 fed = 0
@@ -216,15 +229,16 @@ class Listener:
                 if rms < self.cfg.min_rms:
                     continue
                 limit = self.max_phrase_s()
-                if limit and len(seg) / RATE > limit:
-                    continue
+                tail = bool(limit and len(seg) / RATE > limit)
+                if tail:        # too long to transcribe while busy: only check how it ENDS
+                    seg = seg[-int(limit * RATE):]
                 t = time.perf_counter()
                 text = self.transcribe(seg)
                 self.last_stats = {"audio_s": len(seg) / RATE, "stt_s": time.perf_counter() - t, "rms": rms}
                 if self.cfg.save_dir:
                     self._save(seg, text)
                 if text:
-                    yield text
+                    yield TailText(text) if tail else text
 
     def _save(self, seg, text):
         try:
@@ -243,6 +257,11 @@ class Listener:
                         pass
         except Exception as e:
             print(f"[stt] could not save phrase: {e}")
+
+    @property
+    def mic_open(self):
+        """Audio is really coming in (not muted, and the Bluetooth mic has switched back on)."""
+        return not self.muted and time.monotonic() - self.last_audio < 0.5
 
     @property
     def hearing_speech(self):

@@ -87,6 +87,27 @@ def _music_ready(card):
     return False, cards[0]
 
 
+def reconnect_bt(log=print):
+    """Disconnect and reconnect the speaker. Its call-mode link sometimes goes bad: switching to
+    call mode then hangs and the mic sends only digital silence. A fresh connection fixes it."""
+    mac = config.BT_AUDIO_MAC
+    log(f"[audio] speaker link stuck, reconnecting {mac}...")
+    try:
+        subprocess.run(["bluetoothctl", "disconnect", mac], capture_output=True, timeout=10)
+        time.sleep(2)
+        subprocess.run(["bluetoothctl", "connect", mac], capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        pass
+    end = time.monotonic() + 8
+    while time.monotonic() < end:
+        if bt_connected() and bt_mic_present():
+            log("[audio] speaker reconnected")
+            return True
+        time.sleep(0.3)
+    log("[audio] speaker did not reconnect (is it on and in range?)")
+    return False
+
+
 def call_mode(timeout=4.0, log=print):
     """Switch the Bluetooth speaker back to call mode (HFP), where its mic works, and wait for
     the mic. WirePlumber is supposed to do this when a recording opens, but after a short phrase
@@ -114,7 +135,7 @@ def call_mode(timeout=4.0, log=print):
             log("[audio] speaker didn't switch back to call mode in time")
         except Exception as e:
             log(f"[audio] call mode switch failed: {e}")
-        return False
+        return reconnect_bt(log)
 
 
 def music_mode(timeout=4.0, log=print):

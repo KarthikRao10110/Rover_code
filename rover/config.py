@@ -165,8 +165,8 @@ PEER_BT_MAC = None                   # the other Pi's Bluetooth address (`blueto
 LINK_BT_CHANNEL = 22                 # RFCOMM channel both robots listen on (1-30)
 LINK_KEEPALIVE_S = 5.0               # the link stays connected; ping the other robot this often when idle
 LINK_KEY = "change-me"               # shared secret, must be the same on both robots
-ROBOT_DEBATE_ROUNDS = 3              # turns per robot (opening, rebuttal..., closing)
-ROBOT_DEBATE_WORDS = 30              # max length of each turn (turns are one sentence)
+ROBOT_DEBATE_ROUNDS = 5              # turns per robot (opening, 3 rebuttals, closing); the host's setting is used
+ROBOT_DEBATE_WORDS = 20              # max length of each turn (turns are one short sentence)
 
 # --- Per-robot overrides ------------------------------------------------------------------
 # rover/local_config.py (not shared between robots) can override anything above: name, pins,
