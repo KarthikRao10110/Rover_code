@@ -138,6 +138,11 @@ class FaceRL:
         self.last_status = None
         self.surprise_until = 0.0
         self.happy_until = 0.0
+        # "speak now" ring around the screen edge: lit only while the robot can really hear you
+        self.ring = 0.0                   # eased brightness 0..1
+        self.ring_ready = False           # was it ready last frame (to start the sweep)
+        self.sweep_t = -10.0              # when it last became ready: two light trails race round
+        self._perim = (None, [])          # cached outline points for the current screen size
 
     # ------------------------------------------------------------ loop ----------
     def run(self):
@@ -331,6 +336,132 @@ class FaceRL:
         self._draw_mouth(cx, cy + 21 * u, u, now)
         self._draw_header(W, H, u)
         self._draw_subtitles(W, H, u, now)
+        self._draw_ready_ring(W, H, u, now, dt)
+
+    # ------------------------------------------------- "speak now" ring ------
+    # Bright glowing border = talk now. Dim border = say the wake word first. No border = wait
+    # (it is talking, thinking, or the mic is switching back on: words said then are lost).
+    def _ring_rect(self, W, H, u, inset=None):
+        inset = 1.2 * u if inset is None else inset
+        return rl.Rectangle(inset, inset, W - 2 * inset, H - 2 * inset), max(1.0, 5.0 * u - (inset - 1.2 * u))
+
+    def _rounded_band(self, W, H, u, inset, thick, color):
+        """A rounded-rectangle line of width `thick` going inward from `inset` px off the edge
+        (raylib draws thick rounded lines inward from the rectangle)."""
+        r, rad = self._ring_rect(W, H, u, inset)
+        rl.draw_rectangle_rounded_lines_ex(r, 2 * rad / min(r.width, r.height), 24, thick, color)
+
+    def _outline(self, W, H, u, n=720):
+        """n evenly spaced points round the rounded border, clockwise from the bottom centre."""
+        if self._perim[0] == (W, H):
+            return self._perim[1]
+        r, rad = self._ring_rect(W, H, u, 1.2 * u + 0.25 * u)    # along the bright core line
+        x0, y0, x1, y1 = r.x, r.y, r.x + r.width, r.y + r.height
+        dense = []
+        def line(ax, ay, bx, by, k=60):
+            dense.extend((ax + (bx - ax) * i / k, ay + (by - ay) * i / k) for i in range(k))
+        def arc(cx, cy, a0, k=16):
+            dense.extend((cx + rad * math.cos(a0 + math.pi / 2 * i / k),
+                          cy + rad * math.sin(a0 + math.pi / 2 * i / k)) for i in range(k))
+        line((x0 + x1) / 2, y1, x0 + rad, y1)
+        arc(x0 + rad, y1 - rad, math.pi / 2)                  # bottom left
+        line(x0, y1 - rad, x0, y0 + rad)
+        arc(x0 + rad, y0 + rad, math.pi)                      # top left
+        line(x0 + rad, y0, x1 - rad, y0)
+        arc(x1 - rad, y0 + rad, -math.pi / 2)                 # top right
+        line(x1, y0 + rad, x1, y1 - rad)
+        arc(x1 - rad, y1 - rad, 0.0)                          # bottom right
+        line(x1 - rad, y1, (x0 + x1) / 2, y1)
+        dense.append(dense[0])
+        cum = [0.0]
+        for a, b in zip(dense, dense[1:]):
+            cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        pts, j = [], 0
+        for i in range(n):
+            d = cum[-1] * i / n
+            while cum[j + 1] < d:
+                j += 1
+            f = (d - cum[j]) / max(1e-6, cum[j + 1] - cum[j])
+            pts.append((dense[j][0] + (dense[j + 1][0] - dense[j][0]) * f,
+                        dense[j][1] + (dense[j + 1][1] - dense[j][1]) * f))
+        self._perim = ((W, H), pts)
+        return pts
+
+    def _comet(self, pts, pos, length, color, alpha, u, direction=1):
+        """A light trail on the border: head at pos (0..1 round the outline), fading tail."""
+        n = len(pts)
+        k = max(2, int(length * n))
+        head = int(pos * n)
+        for i in range(k - 1):
+            f = 1 - i / k
+            a = alpha * f * f
+            if a < 0.02:
+                break
+            x, y = pts[(head - direction * i) % n]
+            x2, y2 = pts[(head - direction * (i + 1)) % n]
+            if i % 8 == 0:
+                rl.draw_circle_gradient(rl.Vector2(x, y), 3.0 * u * (0.4 + 0.6 * f),
+                                        col(color, int(55 * a)), col(color, 0))
+            rl.draw_line_ex(rl.Vector2(x, y), rl.Vector2(x2, y2), 0.75 * u * (0.3 + 0.7 * f),
+                            col(mixc(color, WHITE, 0.7 * f), int(255 * a)))
+
+    def _draw_ready_ring(self, W, H, u, now, dt):
+        st = self.state
+        ear = getattr(st, "ear", "")
+        ready = ear in ("listening", "hearing")
+        target = 1.0 if ready else (0.32 if ear == "wake" else 0.0)
+        # fast to switch off (so it never says "talk" while it can't hear), softer to come on
+        self.ring = ease(self.ring, target, dt, 14.0 if target < self.ring else 7.0)
+        if ready and not self.ring_ready:
+            self.sweep_t = now
+        self.ring_ready = ready
+        if self.ring < 0.01:
+            return
+        voice = self.mic if ear == "hearing" else 0.0
+        breathe = 0.82 + 0.18 * math.sin(now * 2.2)
+        level = self.ring * (breathe if ear != "hearing" else 1.0) * (1 + 0.45 * voice)
+        c = LISTEN
+        # a thin bright line with a soft glow fading inward (thin steps = smooth) and a little outward
+        b, core, step = round(1.2 * u), max(2.0, round(0.5 * u * (1 + 0.6 * voice))), 1.0
+        reach = 4.5 * u * (1 + 0.5 * voice)                  # how far the glow fades in, px
+        for i in range(int(reach)):
+            a = 0.30 * math.exp(-3.2 * i / reach) * level
+            self._rounded_band(W, H, u, b + core + i, step, col(c, int(255 * min(1.0, a))))
+        for i in range(1, int(b)):
+            a = 0.30 * math.exp(-3.0 * i / b) * level
+            self._rounded_band(W, H, u, b - i, step, col(c, int(255 * min(1.0, a))))
+        self._rounded_band(W, H, u, b, core, col(mixc(c, WHITE, 0.25), int(255 * min(1.0, 0.95 * level))))
+        pts = self._outline(W, H, u)
+        # becoming ready: two trails race from the bottom centre round both sides to the top
+        s = (now - self.sweep_t) / 0.75
+        if 0 <= s <= 1.0:
+            e = 1 - (1 - s) ** 3
+            for direction in (1, -1):
+                pos = (0.5 * e * direction) % 1.0
+                self._comet(pts, pos, 0.16, c, self.ring * (1 - 0.6 * s), u, direction)
+        elif ready:
+            # one slow light circling while it listens; faster while it hears you
+            self.orbit = (getattr(self, "orbit", 0.0) + dt * (0.09 + 0.25 * voice)) % 1.0
+            self._comet(pts, self.orbit, 0.10, c, 0.55 * self.ring, u)
+        # a small label, top centre (the debate banner lives there in debate mode)
+        if st.mode != "debate":
+            name = config.ROBOT_NAME
+            label = {"listening": "SPEAK NOW", "hearing": "LISTENING..."}.get(ear, f'SAY "{name.upper()}" TO TALK')
+            size = 2.6 * u
+            m = rl.measure_text_ex(self.font_b, label, size, 0)
+            dot = 1.0 * u
+            pw = m.x + 3 * u + 2.2 * dot
+            pr = rl.Rectangle(W / 2 - pw / 2, 2.2 * u, pw, m.y + 1.2 * u)
+            a = min(1.0, self.ring / (1.0 if ready else 0.32))
+            rl.draw_rectangle_rounded(pr, 1.0, 12, col(BG, int(200 * a)))
+            rl.draw_rectangle_rounded(pr, 1.0, 12, col(c, int((40 if ready else 14) * a)))
+            rl.draw_rectangle_rounded_lines_ex(pr, 1.0, 12, max(1.0, 0.22 * u), col(c, int((200 if ready else 90) * a)))
+            dx, dy = pr.x + 1.5 * u + dot, pr.y + pr.height / 2
+            if ready:
+                rl.draw_circle_gradient(rl.Vector2(dx, dy), dot * (2.2 + 1.5 * voice), col(c, int(90 * a)), col(c, 0))
+            rl.draw_circle_v(rl.Vector2(dx, dy), dot * (1 + 0.5 * voice), col(c, int((255 if ready else 120) * a)))
+            rl.draw_text_ex(self.font_b, label, rl.Vector2(dx + 1.2 * dot + 0.8 * u, pr.y + 0.6 * u), size, 0,
+                            col(WHITE if ready else DIM, int(235 * a)))
 
     def _draw_mouth(self, mx, my, u, now):
         st = self.state
