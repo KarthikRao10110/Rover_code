@@ -96,9 +96,9 @@ class UltrasonicArray:
             s.busy_until = t0 + 0.06
             return None
         cm = (s.fall - s.rise) * SPEED_OF_SOUND_CM_PER_NS / 2
-        if cm < 2 or cm > config.ULTRASONIC_MAX_CM:
+        if cm > config.ULTRASONIC_MAX_CM:
             return None
-        return cm
+        return max(cm, 2.0)     # under 2 cm = something right against it: never treat that as clear
 
     def _run(self):
         while not self._stop.is_set():

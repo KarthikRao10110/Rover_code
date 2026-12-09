@@ -1,5 +1,7 @@
 """Skid-steer drivetrain on an L298N."""
 
+import time
+
 from gpiozero import Device, DigitalOutputDevice, PWMOutputDevice
 
 from . import config
@@ -58,6 +60,13 @@ class Side:
         self.back.value = duty < 0
         self.en.value = min(1.0, abs(duty))
 
+    def brake(self):
+        """Both inputs high + EN high: the L298N shorts the motor, which stops it fast."""
+        self.current = 0.0
+        self.fwd.on()
+        self.back.on()
+        self.en.value = 1.0
+
     def apply(self, value):
         self.current = value
         if abs(value) < 1e-3:
@@ -89,6 +98,17 @@ class Drivetrain:
             new = cur + _clamp(tgt - cur, -step, step)
             if new != cur:
                 side.apply(new)
+
+    def brake(self, seconds=None):
+        """Stop hard: brake both sides for a moment, then let go (coast). Blocks `seconds`."""
+        seconds = config.BRAKE_S if seconds is None else seconds
+        if seconds <= 0:
+            return self.stop()
+        self.target = (0.0, 0.0)
+        self.left.brake()
+        self.right.brake()
+        time.sleep(seconds)
+        self.stop()
 
     def stop(self):
         """Immediate stop, no ramp."""

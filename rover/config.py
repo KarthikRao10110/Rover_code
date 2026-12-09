@@ -42,6 +42,9 @@ MIN_DUTY = 0.35
 # Max change in motor command per second (1.0 = full speed).
 # 4.0 means 0 -> full in 0.25 s. Emergency stop bypasses this.
 ACCEL_PER_SEC = 4.0
+# After a voice/LLM move or turn (and on an obstacle stop) the motors are BRAKED for this long
+# instead of left to coast: turns end where they should and obstacle stops are much shorter.
+BRAKE_S = 0.15
 
 # --- Ultrasonic sensors (HC-SR04, echo through 1k/2k divider) ------------------
 # (trigger, echo). Names are free; the direction each one faces is in ULTRASONIC_ANGLES.
@@ -78,7 +81,8 @@ KEYBOARD_DRIVE = True      # drive with keyboard/gamepad while the main app runs
 ULTRASONIC_MAX_CM = 300            # readings beyond this = "nothing there"
 ULTRASONIC_TIMEOUT_S = 0.03        # ~5 m round trip
 ULTRASONIC_GAP_S = 0.012           # pause between sensors to avoid cross-talk
-OBSTACLE_STOP_CM = 10              # every move stops when a sensor in the direction of travel is closer than this
+OBSTACLE_STOP_CM = 25              # every move stops when a sensor in the direction of travel is closer than this
+                                   # (10 was too short: at 0.5 m/s the rover covered it before the stop took hold)
 SLOW_ZONE_CM = 35                  # ...and slows down to AUTO_MIN_SPEED once something is closer than this
 OBSTACLE_RESUME_S = 0.5            # keyboard driving: after an obstacle stop, that direction must read clear
                                    # this long before the motors restart (stops the stop-start "ti ti ti"

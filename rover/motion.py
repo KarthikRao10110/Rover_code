@@ -123,6 +123,7 @@ class RoverControl:
         start = last = time.monotonic()
         covered = 0.0          # speed-seconds actually driven (for the distance estimate)
         why = "finished"
+        drove = False
         try:
             while not self._cancel.is_set():
                 now = time.monotonic()
@@ -137,15 +138,22 @@ class RoverControl:
                 v = min(v, speed)
                 with self._lock:
                     self.drive.set_target(left * v, right * v)
+                    out = abs(self.drive.left.current)      # what the motors had since the last tick
                     self.drive.update(now - last)
-                covered += v * (now - last) if now > start else 0
+                drove = True
+                # Turns count what the motors REALLY got (they need ~0.25 s to speed up, a large
+                # part of a short turn); moves keep counting the target speed (their calibration).
+                covered += (v if metres else out) * (now - last) if now > start else 0
                 last = now
                 time.sleep(period)
             else:
                 why = "cancelled"
         finally:
             with self._lock:
-                self.drive.stop()
+                if drove and not self._cancel.is_set():
+                    self.drive.brake()    # end of a move/turn or an obstacle: stop hard, don't coast on
+                else:
+                    self.drive.stop()     # stop() / keyboard took over: already stopped
             self.status = "idle"
         if metres:
             amount = f"{config.METRES_PER_SEC_AT_FULL * covered:.2f} m"
