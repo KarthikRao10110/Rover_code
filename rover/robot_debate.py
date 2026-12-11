@@ -64,17 +64,6 @@ def judge(text, me_re, peer_re):
     return "?"
 
 
-SIDE_WORDS = {"for": "for it", "against": "against it"}
-INTRO_LINES = [
-    "Okay everyone, debate time! The topic is {topic}. I'm {me}, and {peer} is {them}. Ready, {peer}?",
-    "Alright, let's do this! Today's topic: {topic}. I'm arguing {me}, {peer} is {them}. Let's go!",
-    "Welcome to the robot debate! Topic: {topic}. I'm {me} and {peer} is {them}. May the best robot win!",
-]
-OUTRO_LINES = [
-    "And that's time! Great debate, {peer}. So, everyone, who won, me or {peer}?",
-    "Okay, that's the end of our debate, thanks {peer}, that was fun! Now you decide, who won, me or {peer}?",
-    "Phew, what a debate! Thank you {peer}. So tell us, who won, me or {peer}?",
-]
 WIN_LINES = ["Yes! Thank you! {peer} made me work really hard for that one.",
              "Thank you so much! That was a tough one, good debate {peer}."]
 LOSE_LINES = ["Fair enough, well done {peer}! I'll get you next time.",
@@ -207,8 +196,7 @@ class RobotDebate:
         self._begin(topic, side, rounds, host=True)
         sp = self.agent.speaker
         sp.new_turn()
-        sp.say(random.choice(INTRO_LINES).format(topic=topic, peer=self.peer,
-                                                  me=SIDE_WORDS[side], them=SIDE_WORDS[other(side)]))
+        sp.say(f"Debate time on {topic}, I argue {side} and {self.peer} argues {other(side)}.")
         self._spawn(0, None)
         return f"ok: debate started, I argue {side}"
 
@@ -340,13 +328,11 @@ class RobotDebate:
         return f"rebuttal {k} of {self.rounds - 2}"
 
     def _message(self, t, opponent_text):
+        # each side spelled out as a sentence: with just "FOR"/"AGAINST" the model sometimes argued the wrong side
         mine = (f"YES, {self.topic}" if self.side == "for" else f"NO, it's wrong that {self.topic}")
         theirs = (f"NO, it's wrong that {self.topic}" if self.side == "for" else f"YES, {self.topic}")
         note = (f"[debate: topic \"{self.topic}\"; YOU ARGUE: \"{mine}\"; {self.peer} argues: \"{theirs}\"; "
-                f"never argue {self.peer}'s side; this turn: {self._part(t)}"
-                + (f"; {self.peer} asked you a question: answer it first" if opponent_text and "?" in opponent_text else "")
-                + (f"; react to {self.peer}'s words, then make your point" if opponent_text else "")
-                + "]")
+                f"this turn: {self._part(t)}]")
         if opponent_text:
             return f"{self.peer} said: \"{opponent_text}\"\n{note}"
         return f"The moderator asks you to begin.\n{note}"
@@ -357,13 +343,7 @@ class RobotDebate:
             return self._cond.wait_for(lambda: gen != self._gen or self._spoken >= t - 1, timeout)
 
     def _take_turn(self, t, opponent_text, gen):
-        try:
-            self._take_turn_inner(t, opponent_text, gen)
-        finally:
-            self.agent.speaker.release()   # never leave the speech stream held (stuck "speaking")
-
-    def _take_turn_inner(self, t, opponent_text, gen):
-        from .agent import split_sentences, RE_TOOL_LEAK, reply_complete, finish_cut_sentence, strip_label, DEBATE_MIN_WORDS
+        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence, strip_label
         a, sp = self.agent, self.agent.speaker
         self.history.append({"role": "user", "content": self._message(t, opponent_text)})
         convo = self.history[-8:]
@@ -379,7 +359,6 @@ class RobotDebate:
             if pending and gen == self._gen and self._spoken >= t - 1:
                 if not said:
                     sp.new_turn()
-                    sp.hold()             # one open stream for the whole turn
                 for s in pending:
                     for c in self._pieces(s):
                         sp.say(c)
@@ -402,11 +381,11 @@ class RobotDebate:
                         if s and not RE_TOOL_LEAK.search(s):
                             pending.append(s)
                             first = False
-                            if reply_complete(said + pending, DEBATE_MIN_WORDS, config.ROBOT_DEBATE_WORDS):
-                                done = True       # one or two sentences, or a question to the other robot
+                            if turn_complete(said + pending):
+                                done = True       # one sentence per turn (a short lead-in doesn't count)
                                 break
-                    flush()              # my turn already: start talking now, write the rest meanwhile
-                    if done:
+                    if done:             # speak the whole turn at once (no gap mid-turn)
+                        flush()
                         a.llm.cancel()
                         buf = ""
                         break
@@ -460,7 +439,6 @@ class RobotDebate:
             said.extend(pending)
             pending.clear()
         flush()
-        sp.release()
         time.sleep(0.3)
         while sp.speaking() and gen == self._gen:
             time.sleep(0.1)
@@ -480,4 +458,4 @@ class RobotDebate:
         self.stop(reason="finished")
         self.open_verdict(host=True)
         sp.new_turn()
-        sp.say(random.choice(OUTRO_LINES).format(peer=self.peer))
+        sp.say(f"And that's the end of our debate! So, who won, me or {self.peer}?")
