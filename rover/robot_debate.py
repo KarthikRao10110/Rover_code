@@ -12,6 +12,7 @@ Only one robot talks at a time, and nobody waits longer than needed:
 The exact text goes over the network, so speech recognition errors can't derail the debate.
 """
 
+import random
 import re
 import threading
 import time
@@ -20,6 +21,69 @@ from . import config
 from .tts import clean_for_speech
 
 TURN_TIMEOUT_S = 240      # no word from the other robot for this long -> give up
+VERDICT_WINDOW_S = 60     # after the debate: this long to hear who won (both robots hear everything)
+
+RE_WIN = re.compile(r"\b(won|win|wins|winner|winning|victory|victorious|champion|beat|better|best)\b", re.I)
+RE_TIE = re.compile(r"\b(tie|tied|draw|both|neither|nobody|no one|even|equal|same)\b", re.I)
+RE_YOU_WON = re.compile(r"\byou\b\W*(?:\w+\W+){0,2}?(won|win|are the winner|were better|beat)\b", re.I)
+
+
+def _names_re(names):
+    return re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b", re.I)
+
+
+def judge(text, me_re, peer_re):
+    """Who did the user say won? 'me', 'peer', 'tie', '?' (a verdict, but unclear) or None (not a verdict).
+    'Nova won' / 'Lyra, Nova won' -> that name. 'Lyra, you won' -> the robot addressed.
+    'you both won' / 'it's a tie' -> tie."""
+    win, tie = RE_WIN.search(text), RE_TIE.search(text)
+    if tie and (win or re.search(r"\b(tie|tied|draw)\b", text, re.I)):
+        return "tie"
+    if not win:
+        return None
+    # the name closest before the win word: "Nova won", "Lyra, Nova won", "I think Lyra was better"
+    you = RE_YOU_WON.search(text)
+    if not (you and you.start() < win.start() + 1):
+        before = [("me", m.end()) for m in me_re.finditer(text[:win.start()])]
+        before += [("peer", m.end()) for m in peer_re.finditer(text[:win.start()])]
+        if before:
+            who, end = max(before, key=lambda x: x[1])
+            if len(text[end:win.start()].split()) <= 3:
+                return who
+    me, peer = me_re.search(text), peer_re.search(text)
+    if RE_YOU_WON.search(text):          # "you won": the robot named first (the one addressed)
+        if me and (not peer or me.start() < peer.start()):
+            return "me"
+        if peer:
+            return "peer"
+        return "me"                      # "you won", said right after I asked
+    if me and not peer:
+        return "me"
+    if peer and not me:
+        return "peer"
+    return "?"
+
+
+WIN_LINES = ["Yes! Thank you! {peer} made me work really hard for that one.",
+             "Thank you so much! That was a tough one, good debate {peer}."]
+LOSE_LINES = ["Fair enough, well done {peer}! I'll get you next time.",
+              "Okay, I'll admit it, {peer} was good today. Congratulations!"]
+TIE_LINES = ["A tie! I'll take that. Good debate, {peer}.",
+             "A draw, that sounds fair to me. Nice one, {peer}."]
+
+
+def split_clauses(sentence, min_words=4):
+    """'Honestly, Nova, that sounds nice, but kids need play.' -> pieces at commas/semicolons,
+    each at least min_words long. Small pieces render fast, so speech can start sooner and the
+    rest is rendered while the first part is playing (Kokoro is only a bit faster than real time)."""
+    parts = [p for p in re.split(r"(?<=[,;:])\s+", sentence.strip()) if p]
+    out = []
+    for p in parts:
+        if out and (len(out[-1].split()) < min_words or len(p.split()) < min_words):
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out or [sentence]
 
 
 def other(side):
@@ -41,6 +105,64 @@ class RobotDebate:
         self._spoken = -1              # highest turn number the other robot finished speaking
         self._last_heard = 0.0
         self._lock = threading.Lock()
+        self._verdict_until = 0.0      # after a debate: waiting for the audience to say who won
+        self._verdict_host = False
+
+    # ---- after the debate: who won? ------------------------------------------------------
+    def open_verdict(self, host):
+        self._verdict_until = time.monotonic() + VERDICT_WINDOW_S
+        self._verdict_host = host
+        self.log(f"waiting for the verdict ({'I ask' if host else config.PEER_NAME + ' asks'})")
+
+    def verdict_open(self):
+        return time.monotonic() < self._verdict_until
+
+    def close_verdict(self):
+        self._verdict_until = 0.0
+
+    def hear_verdict(self, text):
+        """Something was heard right after a debate. Returns True if it was handled here (a
+        verdict, or the other robot's voice), False to treat it as a normal message.
+        Both robots hear the user, so only the host answers the verdict, then tells the guest."""
+        from .agent import RE_WAKE, RE_PEER
+        result = judge(text, RE_WAKE, RE_PEER)
+        st = self.agent.state
+        if not self._verdict_host:
+            if result is not None or re.search(r"\b(debate|decide|who)\b", text, re.I):
+                st.log_heard(text, f"ignored: {self.peer} handles the verdict", "ignored")
+                return True
+            if RE_WAKE.search(text):       # clearly talking to me about something else
+                self.close_verdict()
+                return False
+            st.log_heard(text, "ignored: waiting for the verdict", "ignored")
+            return True
+        if result is None:                 # the user moved on to something else
+            self.close_verdict()
+            return False
+        sp = self.agent.speaker
+        st.user_text = text
+        if result == "?":
+            st.log_heard(text, "verdict: unclear, asking again", "sent")
+            sp.new_turn()
+            sp.say(f"Sorry, who won, me or {self.peer}?")
+            self._verdict_until = time.monotonic() + VERDICT_WINDOW_S
+            return True
+        self.close_verdict()
+        st.log_heard(text, f"verdict: {result}", "sent")
+        self.log(f"verdict: {result} ({text!r})")
+        lines = {"me": WIN_LINES, "peer": LOSE_LINES, "tie": TIE_LINES}[result]
+        sp.new_turn()
+        sp.say(random.choice(lines).format(peer=self.peer))
+        winner = {"me": "host", "peer": "guest", "tie": "tie"}[result]
+
+        def tell_peer():                    # the other robot answers once I've finished
+            time.sleep(0.3)
+            sp.wait(20)
+            time.sleep(0.3)
+            self.agent.link.send({"type": "verdict", "winner": winner}, tries=2)
+        threading.Thread(target=tell_peer, name="debate-verdict", daemon=True).start()
+        self.agent._awake_until = time.monotonic() + config.WAKE_WINDOW_S
+        return True
 
     @property
     def peer(self):
@@ -139,7 +261,18 @@ class RobotDebate:
         if kind == "stop":            # tools/debate.py --stop
             self.agent.interrupt("debate stopped from the command line")
             return {"ok": True}
+        if kind == "verdict":         # the host heard who won: react to it
+            self.close_verdict()
+            w = msg.get("winner")
+            lines = {"guest": WIN_LINES, "host": LOSE_LINES, "tie": TIE_LINES}.get(w)
+            if lines and not self.active:
+                sp = self.agent.speaker
+                sp.new_turn()
+                sp.say(random.choice(lines).format(peer=self.peer))
+                self.log(f"verdict from {self.peer}: {w}")
+            return {"ok": True}
         if kind == "start":
+            self.close_verdict()
             if self.active:
                 return {"ok": False, "error": "already debating"}
             if self.agent.switching:
@@ -164,10 +297,13 @@ class RobotDebate:
             if t == self.total - 1 and self.host:
                 threading.Thread(target=self._wrap_up, daemon=True).start()
         elif kind == "end":
-            if msg.get("reason") != "finished":
+            finished = msg.get("reason") == "finished"
+            if not finished:
                 self.agent.speaker.cancel()
                 self.agent.speaker.say(f"{self.peer} stopped the debate.")
             self.stop(reason=msg.get("reason", "ended by the other robot"))
+            if finished:
+                self.open_verdict(host=False)
         return {"ok": True}
 
     # ---- taking a turn -----------------------------------------------------------------
@@ -214,7 +350,8 @@ class RobotDebate:
                 if not said:
                     sp.new_turn()
                 for s in pending:
-                    sp.say(s)
+                    for c in split_clauses(s):
+                        sp.say(c)
                 said.extend(pending)
                 pending.clear()
 
@@ -274,17 +411,21 @@ class RobotDebate:
             sp.say(f"I lost contact with {self.peer}, so let's stop here.")
             self.stop(reason="lost contact")
             return
-        # render my audio now, while the other robot is still talking, so I start the moment it stops
+        # render my audio now, clause by clause, while the other robot is still talking; when it
+        # stops I start at once with what's ready and the rest is rendered while I'm speaking
+        pieces = [c for s in pending for c in split_clauses(s)]
         clips = []
-        if pending and self._spoken < t - 1:
-            clips = [sp.synth(s) for s in pending]
+        while pieces and len(clips) < len(pieces) and self._spoken < t - 1 and gen == self._gen:
+            clips.append(sp.synth(pieces[len(clips)]))
         if not self._may_speak(t, gen, timeout=TURN_TIMEOUT_S) or gen != self._gen:
             return
-        if clips:
+        if pieces:
             if not said:
                 sp.new_turn()
             for c in clips:
                 sp.play(c)
+            for c in pieces[len(clips):]:
+                sp.say(c)
             said.extend(pending)
             pending.clear()
         flush()
@@ -302,7 +443,9 @@ class RobotDebate:
         sp = self.agent.speaker
         while sp.speaking():
             time.sleep(0.1)
-        sp.new_turn()
-        sp.say(f"That's our debate, thanks {self.peer}, now you decide who won!")
+        # tell the other robot first, so it doesn't take my question as something said to it
         self.agent.link.send({"type": "end", "reason": "finished"}, tries=2)
         self.stop(reason="finished")
+        self.open_verdict(host=True)
+        sp.new_turn()
+        sp.say(f"And that's the end of our debate! So, who won, me or {self.peer}?")

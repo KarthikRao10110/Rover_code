@@ -1,4 +1,4 @@
-"""Streaming text-to-speech: Piper -> PipeWire (pw-play).
+"""Streaming text-to-speech: Kokoro (natural) or Piper (fast) -> PipeWire (pw-play).
 
 say() queues sentences. A synth thread renders them while a player thread plays the
 previous one. All sentences of one reply go into ONE pw-play stream (with a short natural
@@ -17,10 +17,9 @@ import threading
 import time
 
 import numpy as np
-import onnxruntime as ort
-from piper import PiperVoice, SynthesisConfig
 
 from . import config
+from .kokoro_lex import spell_numbers
 
 ENV_FPS = 30
 BT_LATENCY_S = 0.15  # Bluetooth delay; shifts the mouth so it lines up with the sound
@@ -75,19 +74,47 @@ def clean_for_speech(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _load_kokoro():
+    import sherpa_onnx
+    from .kokoro_lex import ensure_lexicon
+    d = config.TTS_KOKORO_DIR.rstrip("/") + "/"
+    lexicon = ensure_lexicon(d)
+    cfg = sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
+        kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
+            model=d + "model.onnx", voices=d + "voices.bin", tokens=d + "tokens.txt",
+            data_dir=d + "espeak-ng-data", dict_dir=d + "dict",
+            lexicon=lexicon, lang="en-us"),
+        num_threads=config.TTS_KOKORO_THREADS))
+    return sherpa_onnx.OfflineTts(cfg)
+
+
 class Speaker:
     def __init__(self, on_state=None):
-        self.voice = PiperVoice.load(config.TTS_VOICE, include_alignments=True)
-        # Piper defaults to every CPU core, which starves the LLM generating the next sentence
-        # at the same time. 1 thread still synthesizes ~4x faster than real time on a Pi 5.
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = 1
-        so.inter_op_num_threads = 1
-        self.voice.session = ort.InferenceSession(config.TTS_VOICE, sess_options=so,
-                                                  providers=["CPUExecutionProvider"])
-        self.syn = SynthesisConfig(length_scale=config.TTS_SPEED, noise_scale=config.TTS_EXPRESSION,
-                                   noise_w_scale=config.TTS_RHYTHM)  # livelier, less "announcement"
-        self.rate = self.voice.config.sample_rate
+        self.kokoro = None
+        if getattr(config, "TTS_ENGINE", "piper") == "kokoro":
+            try:
+                self.kokoro = _load_kokoro()
+                self.rate = self.kokoro.sample_rate
+                self.kokoro.generate("Hi.", sid=config.TTS_KOKORO_VOICE)   # warm up (first call is slow)
+                print(f"[tts] Kokoro voice {config.TTS_KOKORO_VOICE}")
+            except Exception as e:
+                print(f"[tts] Kokoro failed to load ({e}), using Piper")
+                self.kokoro = None
+        if self.kokoro is None:
+            import onnxruntime as ort
+            from piper import PiperVoice, SynthesisConfig
+            self._SynthesisConfig = SynthesisConfig
+            self.voice = PiperVoice.load(config.TTS_VOICE, include_alignments=True)
+            # Piper defaults to every CPU core, which starves the LLM generating the next sentence
+            # at the same time. 1 thread still synthesizes ~4x faster than real time on a Pi 5.
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 1
+            so.inter_op_num_threads = 1
+            self.voice.session = ort.InferenceSession(config.TTS_VOICE, sess_options=so,
+                                                      providers=["CPUExecutionProvider"])
+            self.syn = SynthesisConfig(length_scale=config.TTS_SPEED, noise_scale=config.TTS_EXPRESSION,
+                                       noise_w_scale=config.TTS_RHYTHM)  # livelier, less "announcement"
+            self.rate = self.voice.config.sample_rate
         self.on_state = on_state or (lambda speaking: None)
         self.before_stream = None         # called (blocking) before each pw-play stream opens
         self._text_q = queue.Queue()
@@ -234,8 +261,10 @@ class Speaker:
     def viseme(self):
         """Current mouth shape for lip sync ("rest" when silent)."""
         vis = self._visemes
-        if not vis:
-            return "rest"
+        if not vis:   # Kokoro has no phoneme timings: open the mouth with the loudness instead
+            lv = self.mouth_level() if self._now else 0.0
+            return ("AA" if lv > 0.6 else "E" if lv > 0.35 else "C" if lv > 0.15
+                    else "MBP" if lv > 0.04 else "rest")
         start, timeline = vis
         sample = (time.monotonic() - start - BT_LATENCY_S) * self.rate
         if sample < 0:
@@ -256,6 +285,8 @@ class Speaker:
     # ---- threads -----------------------------------------------------------------
     def _render(self, text):
         """text -> (int16 PCM bytes, viseme timeline). Never raises."""
+        if self.kokoro is not None:
+            return self._render_kokoro(text)
         try:
             with self._synth_lock:   # espeak-ng (phonemizer) isn't thread-safe
                 chunks = list(self.voice.synthesize(text, self._style(text), include_alignments=True))
@@ -270,6 +301,33 @@ class Speaker:
         except Exception as e:  # never let one bad sentence kill the voice
             print(f"[tts] synth failed: {e}")
             return b"", []
+
+    def _render_kokoro(self, text):
+        try:
+            with self._synth_lock:
+                a = self.kokoro.generate(spell_numbers(text), sid=config.TTS_KOKORO_VOICE,
+                                         speed=self._kokoro_speed(text))
+            x = np.asarray(a.samples, dtype=np.float32)
+            # Kokoro starts/ends each piece with a little silence of its own: trim it, the stream adds pauses
+            loud = np.nonzero(np.abs(x) > 0.01)[0]
+            if len(loud):
+                x = x[max(0, loud[0] - int(0.03 * self.rate)): loud[-1] + int(0.06 * self.rate)]
+            pcm = (np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes()
+            return self._boost(pcm), []
+        except Exception as e:
+            print(f"[tts] synth failed: {e}")
+            return b"", []
+
+    def _kokoro_speed(self, text):
+        """Kokoro speed (>1 faster), with the same small per-sentence variation as Piper."""
+        speed = config.TTS_KOKORO_SPEED
+        var = getattr(config, "TTS_VARIETY", 0.0)
+        if var > 0:
+            t = text.rstrip(" \"')]")
+            if len(t.split()) <= 3:
+                speed *= 1.05
+            speed *= 1 + random.uniform(-var, var)
+        return speed
 
     def _style(self, text):
         """Per-sentence delivery, so the voice doesn't read every line at the same even pace:
@@ -289,7 +347,7 @@ class Speaker:
             speed *= 0.95
             expr *= 1.15
         speed *= 1 + random.uniform(-var, var)
-        return SynthesisConfig(length_scale=speed, noise_scale=expr, noise_w_scale=config.TTS_RHYTHM)
+        return self._SynthesisConfig(length_scale=speed, noise_scale=expr, noise_w_scale=config.TTS_RHYTHM)
 
     @staticmethod
     def _boost(pcm):

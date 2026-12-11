@@ -621,6 +621,9 @@ class Agent:
         if self.robot_debate.active:    # the other robot talking, or the audience: not for us
             st.log_heard(text, "ignored: robot debate running", "ignored")
             return
+        # just after a robot debate: "Nova won" is the verdict, not a request for a new debate
+        if self.robot_debate.verdict_open() and self.robot_debate.hear_verdict(text):
+            return
         if self.busy():
             # don't throw it away: keep the latest thing said and answer it when the turn ends
             with self._pending_lock:

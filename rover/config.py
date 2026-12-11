@@ -128,6 +128,11 @@ LLM_THREADS_GEN = 3                # 3 beats 4 for generation on Pi 5 (memory bo
 LLM_THREADS_BATCH = 4
 HISTORY_TURNS = 6                  # exchanges kept in context (cut back to half once reached)
 
+TTS_ENGINE = "kokoro"               # "kokoro" = natural voice (slower, ~1.2x real time on the Pi), "piper" = fast
+TTS_KOKORO_DIR = "models/tts-candidates/kokoro-multi-lang-v1_0"   # the full-precision model (int8 is 2x SLOWER on the Pi)
+TTS_KOKORO_VOICE = None             # speaker id; None = by robot name (Lyra 3 af_heart, Nova 16 am_michael)
+TTS_KOKORO_SPEED = 1.0              # >1 faster
+TTS_KOKORO_THREADS = 4
 TTS_VOICE = "models/piper/en_US-lessac-medium.onnx"   # Lyra: female. Nova sets a male voice in its local_config.py
 TTS_SPEED = 0.9                    # >1 slower, <1 faster (Piper length_scale); chatting is a bit quicker than reading
 TTS_EXPRESSION = 0.8               # pitch/intonation variation (Piper noise_scale; voice default 0.667)
@@ -215,6 +220,8 @@ MISHEARD_NAMES = {"lyra": ["lira", "laira", "leira", "lyre", "lyrah", "lera", "l
 # when the OTHER robot is named in "debate <name>" a looser match is fine (the word "debate" is
 # needed too), so a few real words that sound like it count as well
 _PEER_EXTRA = {"nova": ["noah", "nover", "novo", "no va", "nor va", "nova's", "lova", "nora", "noa"], "lyra": ["laura", "lara", "lyrics"]}
+if TTS_KOKORO_VOICE is None:
+    TTS_KOKORO_VOICE = {"lyra": 3, "nova": 16}.get(ROBOT_NAME.lower(), 3)   # 3 af_heart, 16 am_michael
 if WAKE_WORDS is None:
     WAKE_WORDS = [ROBOT_NAME.lower()] + MISHEARD_NAMES.get(ROBOT_NAME.lower(), [])
 PEER_NAMES = ([PEER_NAME.lower()] + MISHEARD_NAMES.get(PEER_NAME.lower(), []) + _PEER_EXTRA.get(PEER_NAME.lower(), [])
