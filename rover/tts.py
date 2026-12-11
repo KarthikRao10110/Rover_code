@@ -261,10 +261,8 @@ class Speaker:
     def viseme(self):
         """Current mouth shape for lip sync ("rest" when silent)."""
         vis = self._visemes
-        if not vis:   # Kokoro has no phoneme timings: open the mouth with the loudness instead
-            lv = self.mouth_level() if self._now else 0.0
-            return ("AA" if lv > 0.6 else "E" if lv > 0.35 else "C" if lv > 0.15
-                    else "MBP" if lv > 0.04 else "rest")
+        if not vis:
+            return "rest"
         start, timeline = vis
         sample = (time.monotonic() - start - BT_LATENCY_S) * self.rate
         if sample < 0:
