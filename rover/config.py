@@ -128,7 +128,7 @@ LLM_THREADS_GEN = 3                # 3 beats 4 for generation on Pi 5 (memory bo
 LLM_THREADS_BATCH = 4
 HISTORY_TURNS = 6                  # exchanges kept in context (cut back to half once reached)
 
-TTS_ENGINE = "kokoro"               # "kokoro" = natural voice (slower, ~1.2x real time on the Pi), "piper" = fast
+TTS_ENGINE = "piper"                # "piper" = fast (default). "kokoro" = more natural but too slow on the Pi (2026-12-11)
 TTS_KOKORO_DIR = "models/tts-candidates/kokoro-multi-lang-v1_0"   # the full-precision model (int8 is 2x SLOWER on the Pi)
 TTS_KOKORO_VOICE = None             # speaker id; None = by robot name (Lyra 3 af_heart, Nova 16 am_michael)
 TTS_KOKORO_SPEED = 1.0              # >1 faster

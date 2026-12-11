@@ -311,6 +311,13 @@ class RobotDebate:
         threading.Thread(target=self._take_turn, args=(t, opponent_text, self._gen),
                          name=f"debate-turn-{t}", daemon=True).start()
 
+    def _pieces(self, sentence):
+        """Kokoro is slow, so it speaks in clauses; Piper renders a whole sentence fast enough,
+        and a whole sentence sounds more natural (one intonation, no cut at each comma)."""
+        if getattr(self.agent.speaker, "kokoro", None) is not None:
+            return split_clauses(sentence)
+        return [sentence]
+
     def _part(self, t):
         k = t // 2                         # my own turn number (0-based)
         if k == 0:
@@ -350,7 +357,7 @@ class RobotDebate:
                 if not said:
                     sp.new_turn()
                 for s in pending:
-                    for c in split_clauses(s):
+                    for c in self._pieces(s):
                         sp.say(c)
                 said.extend(pending)
                 pending.clear()
@@ -413,7 +420,7 @@ class RobotDebate:
             return
         # render my audio now, clause by clause, while the other robot is still talking; when it
         # stops I start at once with what's ready and the rest is rendered while I'm speaking
-        pieces = [c for s in pending for c in split_clauses(s)]
+        pieces = [c for s in pending for c in self._pieces(s)]
         clips = []
         while pieces and len(clips) < len(pieces) and self._spoken < t - 1 and gen == self._gen:
             clips.append(sp.synth(pieces[len(clips)]))
