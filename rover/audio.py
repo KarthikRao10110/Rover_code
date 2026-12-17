@@ -74,6 +74,12 @@ def mic_target():
         return forced
     default = _run("pactl", "get-default-source").strip()
     real = _sources()
+    if not getattr(config, "BT_SPEAKER_MIC", True):
+        # never the speaker's mic: recording it would switch the speaker to call mode
+        if default in real and not default.startswith("bluez_input"):
+            return None                                   # the default is a separate mic: use it
+        external = [n for n in real if not n.startswith("bluez_input")]
+        return external[0] if external else None
     if not default or default in real or _configured_default().startswith("bluez_input"):
         return None     # a real mic, or the speaker's own mic (gone while in music mode): as before
     external = [n for n in real if not n.startswith("bluez_input")]
@@ -123,6 +129,8 @@ def uses_bt_mic():
     forced = getattr(config, "MIC_SOURCE", None)
     if forced:
         return forced.startswith("bluez_input")
+    if not getattr(config, "BT_SPEAKER_MIC", True):
+        return False                      # separate mic: the speaker is for sound only
     now = time.monotonic()
     if now - _bt_cache[0] < 2.0:          # asked several times per sentence: cache briefly
         return _bt_cache[1]

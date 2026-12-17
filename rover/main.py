@@ -72,7 +72,8 @@ def main():
             brain = Brain(os.path.join(LOG_DIR, "llm.log"), log=log)
             parts["brain"] = brain
             state.brain = brain.label
-            state.info = f"starting the language model ({brain.label})..."
+            state.info = ("connecting to the cloud brain..." if brain.is_api
+                          else f"starting the language model ({brain.label})...")
             llm_ready = threading.Thread(target=brain.start, name="llm-start", daemon=True)
             llm_ready.start()                    # loads while the voice and ears load
 
@@ -90,6 +91,7 @@ def main():
             from .stt import Listener, ListenerConfig
             listener = Listener(ListenerConfig(mic_target=mic_target,   # re-checked each time the mic opens
                                                threads=config.STT_THREADS,
+                                               min_silence=config.VAD_MIN_SILENCE_S,
                                                silent_timeout=config.MIC_SILENT_TIMEOUT_S,
                                                save_dir=os.path.join(LOG_DIR, "utterances")
                                                if config.SAVE_UTTERANCES else None),
@@ -128,20 +130,22 @@ def main():
 
             state.info = "waking up the brain..."
             llm_ready.join()
-            if not brain.proc or brain.proc.poll() is not None:
+            if not brain.running():
                 raise RuntimeError(f"the language model ({brain.label}) didn't start, see logs/llm.log")
+            state.brain = brain.label            # (the cloud may have fallen back to the local brain)
 
             from .link import PeerLink
             link = PeerLink(on_message=lambda m: parts["agent"].robot_debate.on_message(m), log=log)
             agent = Agent(state, speaker, rover, sensors, link=link,
                           wake_word=config.WAKE_WORD and not args.no_wake_word, log=log)
             agent.on_shutdown = shutdown         # voice command "shut down" closes the app
-            agent.brain = brain
+            agent.set_brain(brain)               # cloud or local chat clients
             parts["agent"] = agent
             # Warm up ALL prompt caches before saying "ready" or accepting a robot debate.
             # (Warming the debate slots in the background after "ready" made the first question
             # or the first debate turn wait 50-90 s behind them.)
-            state.info = "warming up the brain (first boot takes ~2 min)..."
+            state.info = ("connecting to the cloud brain..." if brain.is_api
+                          else "warming up the brain (first boot takes ~2 min)...")
             agent.warm_up()
             agent.warm_up(background=True)       # debate slots (runs here, synchronously)
             try:
@@ -154,6 +158,7 @@ def main():
             def on_partial(t):
                 state.user_text = t + " …"
                 state.heard_live, state.heard_live_t = t, time.monotonic()
+                agent.user_started_talking()     # cloud: have the API connection open by the time you stop
             listener.on_partial = on_partial
             listener.on_dropped = lambda why: state.log_heard("", why, "drop")
             listener.partials_enabled = lambda: not agent.busy() and not agent.robot_debate.active
@@ -179,6 +184,9 @@ def main():
             listener.close_when_muted = music and uses_bt_mic()
             if music:
                 speaker.before_stream = lambda: music_mode(log=log)
+                if not uses_bt_mic():           # separate mic: put the speaker in music mode now and
+                    threading.Thread(target=music_mode, kwargs={"log": log},   # leave it there
+                                     name="music-mode", daemon=True).start()
 
             def on_speaking(active):
                 if unmute_timer[0]:
@@ -230,6 +238,8 @@ def main():
                 f"wake word: {'yes' if agent.wake_word else 'no'}, "
                 f"other robot: {config.PEER_NAME + ' @ bluetooth ' + config.PEER_BT_MAC if link and link.configured() else 'not set'})")
             speaker.say(f"Hi, I'm {config.ROBOT_NAME}. I'm awake and listening.")
+            if brain.fell_back:
+                speaker.say("I couldn't reach my cloud brain, so I'm using my local one for now.")
         except Exception as e:
             log(f"[boot] FAILED: {type(e).__name__}: {e}")
             state.info = f"startup failed: {e}"

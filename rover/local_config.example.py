@@ -6,6 +6,7 @@ Below: Nova. Pins match the defaults in config.py except that Nova's motors are 
 """
 
 ROBOT_NAME = "Nova"                  # its name is also its wake word ("Nova, what's...")
+AI_GATEWAY_API_KEY = "..."           # cloud brain (Claude via the Vercel AI Gateway); this file is not in git
 LINK_KEY = "pick-any-secret"         # same on both robots
 
 # its own voice, so the audience can tell the two robots apart: Nova is male, Lyra keeps the

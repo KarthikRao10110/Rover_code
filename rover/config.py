@@ -116,13 +116,39 @@ LLAMA_SERVER = "/home/maximus/src/llama.cpp/build/bin/llama-server"
 # Several "brains" can be installed; the BRAIN button on the face (or the B key, or "switch your
 # brain") swaps between them. The choice is remembered in logs/brain.txt.
 BRAINS = {
-    "qwen": {"label": "Qwen3 4B", "model": "models/llm/Qwen3-4B-Instruct-2507-Q4_0.gguf",
+    "claude": {"label": "Cloud", "kind": "api"},          # Claude API (models below), needs internet
+    "qwen": {"label": "Local Qwen", "model": "models/llm/Qwen3-4B-Instruct-2507-Q4_0.gguf",
              "port": 8082, "ctx": 12288, "slots": 3},
-    "lfm":  {"label": "LFM3 Omni 2B", "model": "models/llm/LFM3-Omni-2B-Q4_0.gguf",
+    "lfm":  {"label": "Local LFM", "model": "models/llm/LFM3-Omni-2B-Q4_0.gguf",
              "port": 8082, "ctx": 12288, "slots": 3},
 }
-BRAIN = "lfm"                      # default brain (used when logs/brain.txt doesn't exist yet)
-LLM = BRAINS[BRAIN]                # (kept for older code; the running brain is in rover/llm.py)
+# The BRAIN button (B key, "switch your brain") toggles between the cloud and LOCAL_BRAIN.
+# "use your cloud brain" / "use your local brain" / "go offline" pick one directly.
+BRAIN = "claude"                   # default brain (used when logs/brain_choice.txt doesn't exist yet)
+LOCAL_BRAIN = "qwen"               # the local brain the switch goes to
+LLM = BRAINS["qwen"]               # (kept for older code; the running brain is in rover/llm.py)
+
+# --- Cloud brain (Claude) ---------------------------------------------------------------
+# Reached through the Vercel AI Gateway (its Anthropic-compatible Messages API) or directly.
+# Key: put it in rover/local_config.py (not in git) or export it in the environment:
+#   Vercel:    AI_GATEWAY_API_KEY = "..."      (Vercel dashboard -> AI Gateway -> API keys)
+#   Anthropic: ANTHROPIC_API_KEY = "sk-ant-..." (or run `ant auth login` on the Pi once)
+CLOUD_PROVIDER = "vercel"                  # "vercel" (AI Gateway) or "anthropic" (direct)
+AI_GATEWAY_API_KEY = None                  # None = the AI_GATEWAY_API_KEY environment variable
+AI_GATEWAY_URL = "https://ai-gateway.vercel.sh"
+AI_GATEWAY_ORDER = ["anthropic", "bedrock"]   # which providers behind the gateway to try first
+ANTHROPIC_API_KEY = None
+# Anthropic model IDs (the gateway's "anthropic/claude-haiku-5.5" form is made from these)
+CLAUDE_MODEL_CHAT = "claude-haiku-5-5"     # chat + driving tools: the fastest to its first word
+CLAUDE_MODEL_DEBATE = "claude-sonnet-5-5"  # debating a person / the other robot: stronger arguments
+CLAUDE_EFFORT = "low"                      # low = shortest wait; "medium"/"high" = more careful
+CLAUDE_THINKING_OFF = True                 # no hidden reasoning before the first word (where allowed)
+CLAUDE_MAX_TOKENS = 1024                   # safety cap per reply (~700 words); replies are NOT cut short
+CLAUDE_HISTORY_TURNS = 20                  # exchanges kept in context on the cloud brain
+CLAUDE_TIMEOUT_S = 30
+CLAUDE_CONNECT_TIMEOUT_S = 4
+CLAUDE_KEEPALIVE_S = 20                    # re-open the HTTPS connection when you start talking after this long
+CLAUDE_FALLBACK_TO_LOCAL = True            # no internet / API down -> switch to LOCAL_BRAIN by itself
 SLOT_CHAT, SLOT_DEBATE, SLOT_ROBOT_DEBATE = 0, 1, 2
 LLM_THREADS_GEN = 3                # 3 beats 4 for generation on Pi 5 (memory bound)
 LLM_THREADS_BATCH = 4
@@ -141,7 +167,10 @@ TTS_PAUSE_S = 0.22                 # breathing gap between sentences (x1.2 after
 TTS_PAUSE_CLAUSE_S = 0.12          # gap after a piece cut at a comma (normal chat only)
 TTS_GAIN = 3.0                     # loudness boost via soft limiter (1 = off, 3 = ~+7 dB, 4 = ~+8 dB, rougher)
 TTS_RHYTHM = 1.0                   # timing variation between sounds (Piper noise_w; voice default 0.8)
-CONTINUATION_WAIT_S = 1.5          # unfinished-sounding phrase: wait this long for the rest
+CONTINUATION_WAIT_S = 0.8          # unfinished-sounding phrase: wait this long for the rest (was 1.5)
+VAD_MIN_SILENCE_S = 0.6            # silence that ends a phrase (was 0.9). Lower = answers sooner,
+                                   # but a pause mid-sentence may cut you off (it is joined back if
+                                   # the phrase sounds unfinished, see CONTINUATION_WAIT_S)
 POST_SPEECH_MUTE_S = 0.6           # keep the mic muted briefly after talking (Bluetooth delay + echo tail)
 # "speak now" cue on the face, lit only while the mic really hears you: "bar" (colour wave
 # along the bottom edge), "aurora", "neon", "hud" or "beams". Try them: python -m tools.face_demo
@@ -163,6 +192,11 @@ BT_AUDIO_MAC = "41:42:04:5B:3E:70"   # "Pico" speaker (was AC:EF:92:E6:D6:1A, Xi
 # leaves the speaker in music mode. Or name a PipeWire source to force one, e.g.
 # "bluez_input.41:42:04:5B:3E:70" (the Pico's mic). List them with: pactl list sources short
 MIC_SOURCE = None
+# False = the mic is a separate device (USB...): the Bluetooth speaker is used for sound only and
+# stays in music mode (A2DP) all the time, never switching to call mode, so there is no switching
+# delay before each reply. Its own mic is never used, even if the system default points at it.
+# True = the speaker's mic may be used (then it switches to call mode to listen).
+BT_SPEAKER_MIC = False
 BT_MUSIC_WHILE_SPEAKING = True       # speak in music mode (A2DP: louder, clearer); the mic is closed while talking
 MIC_SILENT_TIMEOUT_S = 3.0           # no audio data at all for this long -> mic is gone
 

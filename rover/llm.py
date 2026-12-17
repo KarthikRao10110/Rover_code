@@ -64,18 +64,21 @@ def wait_ready(port, timeout=180, proc=None):
     raise TimeoutError(f"llama-server on port {port} not ready after {timeout}s")
 
 
-CHOICE_FILE = os.path.join(ROOT, "logs", "brain.txt")
+# (a new file name: robots that saved "lfm" in the old logs/brain.txt start on the cloud now)
+CHOICE_FILE = os.path.join(ROOT, "logs", "brain_choice.txt")
 
 
 class Brain:
-    """Which model is running. Only one llama-server at a time (two would fight over CPU and RAM);
-    switching stops the current one and starts the other on the same port."""
+    """Which brain is running: the cloud (Claude API) or a local model in llama-server.
+    Only one llama-server at a time (two would fight over CPU and RAM); on the cloud brain none
+    runs at all, so the Pi's CPU is free for listening, speaking and driving."""
 
     def __init__(self, log_path, log=print):
         self.log_path = log_path
         self.log = log
         self.proc = None
         self.name = self._saved()
+        self.fell_back = ""            # set when the cloud couldn't be reached at start
 
     @staticmethod
     def _saved():
@@ -94,22 +97,74 @@ class Brain:
     def label(self):
         return self.cfg.get("label", self.name)
 
+    @property
+    def is_api(self):
+        return is_api(self.name)
+
     def options(self):
         """Installed brains, in config order."""
         return [n for n in config.BRAINS if _installed(n)]
 
-    def next_name(self):
-        opts = self.options()
-        return opts[(opts.index(self.name) + 1) % len(opts)] if self.name in opts and len(opts) > 1 else None
+    def local_name(self):
+        """The local brain the switch goes to: LOCAL_BRAIN, or any installed local one."""
+        locs = [n for n in self.options() if not is_api(n)]
+        return config.LOCAL_BRAIN if config.LOCAL_BRAIN in locs else (locs[0] if locs else None)
 
-    def start(self):
-        if is_ready(self.cfg["port"]):          # left over from a crashed run: we can't tell which model
-            self._kill_port(self.cfg["port"])
+    def cloud_name(self):
+        return next((n for n in self.options() if is_api(n)), None)
+
+    def next_name(self):
+        """The BRAIN button toggles cloud <-> local."""
+        other = self.local_name() if self.is_api else self.cloud_name()
+        return other if other and other != self.name else None
+
+    def make_client(self):
+        """A chat client for the running brain (same interface for both kinds)."""
+        if self.is_api:
+            from .llm_claude import ClaudeChatClient
+            return ClaudeChatClient(self.cfg, log=self.log)
+        return ChatClient(self.cfg)
+
+    def running(self):
+        if self.is_api:
+            return True
+        return bool(self.proc) and self.proc.poll() is None
+
+    def start(self, fallback=True):
+        """Start the brain. If the cloud can't be reached at start, fall back to the local one
+        (fallback=False: raise instead, the caller decides)."""
+        self.fell_back = ""
+        if self.is_api:
+            try:
+                self._start_api()
+                return
+            except Exception as e:
+                loc = self.local_name() if fallback and config.CLAUDE_FALLBACK_TO_LOCAL else None
+                if not loc:
+                    raise
+                self.log(f"[brain] cloud brain unavailable ({e}); starting {config.BRAINS[loc].get('label', loc)}")
+                self.fell_back = str(e)
+                self.name = loc        # (not saved: next start tries the cloud again)
+        port = self.cfg["port"]
+        if is_ready(port):          # left over from a crashed run: we can't tell which model
+            self._kill_port(port)
         log = open(self.log_path, "ab")
         log.write(f"\n===== starting brain: {self.label} =====\n".encode())
         log.flush()
         self.proc = subprocess.Popen(server_cmd(self.cfg), stdout=log, stderr=subprocess.STDOUT)
-        wait_ready(self.cfg["port"], timeout=300, proc=self.proc)
+        wait_ready(port, timeout=300, proc=self.proc)
+
+    def _start_api(self):
+        """No local model: free the CPU and RAM (stop any llama-server), check the API answers."""
+        for cfg in config.BRAINS.values():
+            if cfg.get("port") and is_ready(cfg["port"]):
+                self._kill_port(cfg["port"])
+        from .llm_claude import check, gateway
+        t = time.monotonic()
+        check()                                    # checks key + internet
+        self.log(f"[brain] cloud brain ready via {'Vercel AI Gateway' if gateway() else 'Anthropic'} "
+                 f"({config.CLAUDE_MODEL_CHAT} / {config.CLAUDE_MODEL_DEBATE}, "
+                 f"{(time.monotonic() - t) * 1000:.0f} ms)")
 
     def stop(self):
         p, self.proc = self.proc, None
@@ -132,7 +187,7 @@ class Brain:
                 f.write(name + "\n")
         except OSError:
             pass
-        self.start()
+        self.start(fallback=False)
 
     @staticmethod
     def _kill_port(port):
@@ -142,7 +197,14 @@ class Brain:
             time.sleep(0.3)
 
 
+def is_api(name):
+    return config.BRAINS.get(name, {}).get("kind") == "api"
+
+
 def _installed(name):
+    if is_api(name):
+        from .llm_claude import available
+        return available()
     return os.path.exists(os.path.join(ROOT, config.BRAINS[name]["model"]))
 
 

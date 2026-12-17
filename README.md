@@ -1,6 +1,7 @@
 # Rover
 
-Raspberry Pi 5 rover → fully local voice agent with a face, driving, and debate mode.
+Raspberry Pi 5 rover → voice agent with a face, driving, and debate mode. Its brain runs in the
+cloud (Claude API) by default for fast, full-length answers; one tap switches to a local model (works offline).
 Pin map and all tuning live in `rover/config.py`.
 
 ## Setup on a new Pi 5 (e.g. the second rover)
@@ -10,6 +11,14 @@ git clone https://github.com/KarthikRao10110/Rover_code.git rover_code && cd rov
 python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r requirements.txt
 cp rover/local_config.example.py rover/local_config.py   # then edit: name, pins, sensors, other robot
 ```
+Cloud brain: it reaches Claude through the **Vercel AI Gateway**. Put the gateway key in
+`rover/local_config.py` (not in git): `AI_GATEWAY_API_KEY = "..."` (Vercel dashboard → AI Gateway →
+API keys), or export `AI_GATEWAY_API_KEY`. To go to Anthropic directly instead, set
+`CLOUD_PROVIDER = "anthropic"` and `ANTHROPIC_API_KEY`. Without a key or internet the robot starts on the local brain.
+
+Mic: use a separate mic (USB...), set as the system default. The Bluetooth speaker then stays in
+music mode the whole time (`BT_SPEAKER_MIC = False`, the default), so replies start without the
+call-mode/music-mode switch. Set `BT_SPEAKER_MIC = True` to listen through the speaker's own mic again.
 Not in git (too big), put them in `models/`:
 | file | source |
 |---|---|
@@ -29,6 +38,13 @@ cd models/piper && for e in onnx onnx.json; do
 llama.cpp: build `llama-server` (`cmake -B build -DGGML_NATIVE=ON && cmake --build build -j4 --target llama-server`)
 and set `LLAMA_SERVER` in `rover/config.py` if it isn't at `~/src/llama.cpp/build/bin/llama-server`.
 
+## Update to the latest code
+```bash
+./update_rover.sh                # stop, git pull, install packages, check settings + mic, test the cloud brain, start
+```
+Or, with Claude Code on the Pi, just ask it to "pull the latest changes and set up the rover"
+(`CLAUDE.md` tells it what to do, including asking for the gateway key if it's missing).
+
 ## Start / stop
 ```bash
 ./start_rover.sh                 # everything, fullscreen face   (or double-click "Rover" on the desktop)
@@ -37,7 +53,8 @@ and set `LLAMA_SERVER` in `rover/config.py` if it isn't at `~/src/llama.cpp/buil
 ./start_rover.sh --help          # --no-motors --no-sensors --no-face
 ./stop_rover.sh
 ```
-First start takes ~1–2 min (model load + prompt warm-up). Logs: `logs/rover.log`, `logs/llm.log`.
+First start takes seconds on the cloud brain, ~1–2 min on a local one (model load + prompt warm-up).
+Logs: `logs/rover.log`, `logs/llm.log`.
 
 Face controls: **Space** or **tap the screen** = stop moving + stop talking (+ stop a robot debate),
 **Esc/Q** quit, **F** fullscreen.
@@ -61,19 +78,28 @@ Face controls: **Space** or **tap the screen** = stop moving + stop talking (+ s
 ```
 mic → Silero VAD → Parakeet STT → wake word → router ─┬ "stop" ─────────→ motors off, voice off (instant)
                                                       ├ driving command → commands.py parser (instant)
-                                                      ├ normal chat ────→ Qwen3-4B + tools        (slot 0)
-                                                      ├ debate a person → Qwen3-4B, argues the other side (slot 1)
-                                                      └ robot debate ───→ robot_debate.py + link.py   (slot 2)
+                                                      ├ normal chat ────→ brain + tools  (cloud: Haiku 5.5 / local: slot 0)
+                                                      ├ debate a person → brain, argues the other side (cloud: Sonnet 5.5 / local: slot 1)
+                                                      └ robot debate ───→ robot_debate.py + link.py   (cloud: Sonnet 5.5 / local: slot 2)
 LLM text streams → sentence splitter → Piper TTS → speaker (starts talking while still writing)
 ```
-One model does everything (llama-server, port 8082, 3 cached slots). Two "brains" are installed and
-you can swap between them while it runs: tap the **BRAIN** button in the top-right corner of the face,
-press **B**, or say "Lyra, switch your brain". The choice is remembered (`logs/brain.txt`).
+### Cloud or local brain
+The **BRAIN** button in the top-right corner of the face (or **B**, or "Lyra, switch your brain")
+toggles between the two. "Lyra, use your cloud brain" / "use your local brain" / "go offline" pick one.
+The choice is remembered (`logs/brain_choice.txt`).
 
-| brain | file | notes |
+| brain | runs on | notes |
 |---|---|---|
-| Qwen3 4B | `models/llm/Qwen3-4B-Instruct-2507-Q4_0.gguf` | best debates, ~10 s to first word |
-| LFM3 Omni 2B (default) | `models/llm/LFM3-Omni-2B-Q4_0.gguf` | much faster (~1 s to first word), weaker debater |
+| **Cloud** (default) | Claude via the Vercel AI Gateway: Haiku 5.5 for chat + driving, Sonnet 5.5 for debates | first word in well under a second of LLM time, full-length answers and debate turns, needs internet |
+| Local Qwen (the local default) | `models/llm/Qwen3-4B-Instruct-2507-Q4_0.gguf` in llama-server | offline, ~10 s to first word, short answers |
+| Local LFM | `models/llm/LFM3-Omni-2B-Q4_0.gguf` | offline, ~1 s, weaker; set `LOCAL_BRAIN = "lfm"` to make the button use it |
+
+On the cloud brain no llama-server runs at all, so the whole Pi is free for listening, speaking and
+driving (startup takes seconds, not minutes). If the internet drops mid-conversation it says so and
+switches to the local brain by itself (`CLAUDE_FALLBACK_TO_LOCAL`). Models, effort and limits:
+`CLAUDE_*` in `rover/config.py`. `logs/rover.log` shows the time to the first word for every reply.
+
+The local brain is one llama-server (port 8082, 3 cached slots) doing everything.
 
 Get LFM3 Omni 2B (1 GB; needs llama.cpp v0.8.0 or newer):
 ```bash
@@ -144,7 +170,8 @@ Stop it: say "stop the debate", tap the screen, or `tools.debate --stop`.
 | `rover/link.py` | robot-to-robot messages over Bluetooth (RFCOMM) |
 | `rover/local_config.py` | this robot's own settings (name, pins, sensors, peer) |
 | `rover/commands.py` | deterministic driving-command parser |
-| `rover/llm.py` | llama-server launcher + streaming client |
+| `rover/llm.py` | brains (cloud / local), llama-server launcher + streaming client |
+| `rover/llm_claude.py` | cloud brain: Claude (Vercel AI Gateway or direct) with the same interface |
 | `rover/stt.py` | always-on listener (VAD + Parakeet) |
 | `rover/tts.py` | streaming Piper voice + mouth envelope |
 | `rover/face_rl.py` | animated face (raylib, GPU): expressions + lip sync |
@@ -166,6 +193,7 @@ python3 -m tools.motor_test             # wheels off the ground: direction check
 .venv/bin/python -m tools.debate "topic"  # start a robot debate
 .venv/bin/python -m tools.listen        # live transcription
 .venv/bin/python -m rover.commands      # command-parser self-test
+.venv/bin/python -m tools.cloud_check   # cloud brain: key works? time to the first word
 ```
 
 ## To calibrate once the rover is assembled

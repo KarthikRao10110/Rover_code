@@ -365,9 +365,11 @@ class RobotDebate:
                 said.extend(pending)
                 pending.clear()
 
+        cloud = a.cloud          # cloud brain: whole arguments, no one-sentence cut
         try:
             for kind, val in a.llm.stream(messages, slot=config.SLOT_ROBOT_DEBATE, temperature=0.8,
-                                          max_tokens=int(config.ROBOT_DEBATE_WORDS * 4)):   # headroom: the turn is cut at its sentence end anyway
+                                          max_tokens=config.CLAUDE_MAX_TOKENS if cloud
+                                          else int(config.ROBOT_DEBATE_WORDS * 4)):   # headroom: the turn is cut at its sentence end anyway
                 if gen != self._gen:
                     a.llm.cancel()
                     return
@@ -381,9 +383,11 @@ class RobotDebate:
                         if s and not RE_TOOL_LEAK.search(s):
                             pending.append(s)
                             first = False
-                            if turn_complete(said + pending):
+                            if not cloud and turn_complete(said + pending):
                                 done = True       # one sentence per turn (a short lead-in doesn't count)
                                 break
+                    if cloud:            # my turn to talk already: speak each sentence as it's written
+                        flush()
                     if done:             # speak the whole turn at once (no gap mid-turn)
                         flush()
                         a.llm.cancel()
@@ -392,8 +396,12 @@ class RobotDebate:
                 elif kind == "done":
                     finish = (val.get("timings") or {}).get("finish_reason")
                     tm = val.get("timings") or {}
-                    self.log(f"turn {t}: gen {tm.get('predicted_n', '?')} tok @ "
-                             f"{tm.get('predicted_per_second', 0):.1f}/s in {time.monotonic() - t0:.0f}s")
+                    if cloud:
+                        self.log(f"turn {t}: first word {tm.get('ttft_s', 0):.2f}s, "
+                                 f"{tm.get('predicted_n', '?')} tok in {time.monotonic() - t0:.1f}s")
+                    else:
+                        self.log(f"turn {t}: gen {tm.get('predicted_n', '?')} tok @ "
+                                 f"{tm.get('predicted_per_second', 0):.1f}/s in {time.monotonic() - t0:.0f}s")
         except Exception as e:
             self.log(f"LLM error: {e}")
         finally:
