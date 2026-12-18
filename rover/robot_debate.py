@@ -343,6 +343,12 @@ class RobotDebate:
             return self._cond.wait_for(lambda: gen != self._gen or self._spoken >= t - 1, timeout)
 
     def _take_turn(self, t, opponent_text, gen):
+        try:
+            self._speak_turn(t, opponent_text, gen)
+        finally:
+            self.agent.speaker.release()     # (no-op unless this turn held the speaker open)
+
+    def _speak_turn(self, t, opponent_text, gen):
         from .agent import split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence, strip_label
         a, sp = self.agent, self.agent.speaker
         self.history.append({"role": "user", "content": self._message(t, opponent_text)})
@@ -359,6 +365,10 @@ class RobotDebate:
             if pending and gen == self._gen and self._spoken >= t - 1:
                 if not said:
                     sp.new_turn()
+                # one open speaker stream for the whole turn: if the next sentence came a moment
+                # late, the stream used to close and reopen between sentences (a gap, a clipped
+                # first word, and a call/music mode switch when the speaker's mic is in use)
+                sp.hold()
                 for s in pending:
                     for c in self._pieces(s):
                         sp.say(c)
@@ -385,6 +395,9 @@ class RobotDebate:
                             first = False
                             if not cloud and turn_complete(said + pending):
                                 done = True       # one sentence per turn (a short lead-in doesn't count)
+                                break
+                            if cloud and len(" ".join(said + pending).split()) >= config.CLOUD_ROBOT_DEBATE_MAX_WORDS:
+                                done = True       # long enough: end the turn at this sentence
                                 break
                     if cloud:            # my turn to talk already: speak each sentence as it's written
                         flush()
@@ -440,6 +453,7 @@ class RobotDebate:
         if pieces:
             if not said:
                 sp.new_turn()
+            sp.hold()
             for c in clips:
                 sp.play(c)
             for c in pieces[len(clips):]:
@@ -447,6 +461,7 @@ class RobotDebate:
             said.extend(pending)
             pending.clear()
         flush()
+        sp.release()                        # the whole turn is queued: let it finish and close
         time.sleep(0.3)
         while sp.speaking() and gen == self._gen:
             time.sleep(0.1)

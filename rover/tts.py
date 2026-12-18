@@ -123,6 +123,7 @@ class Speaker:
         self._proc = None                 # the open pw-play stream (one per reply)
         self._play_end = 0.0              # monotonic time when everything written so far has played
         self._stream_gen = -1             # the _gen the open stream belongs to
+        self._closed_at = 0.0             # when the last stream ended normally (to spot gaps)
         self._pending = 0                 # sentences queued but not finished playing (+1 while held)
         self._held = False                # hold(): a reply is still being written, keep the stream open
         self._lock = threading.Lock()
@@ -396,6 +397,10 @@ class Speaker:
         p = self._proc
         if p is None or self._stream_gen != gen or p.poll() is not None:
             self._close_stream(kill=True)
+            gap = time.monotonic() - self._closed_at
+            if gap < 1.0:   # each new stream can clip the first word on Bluetooth: log it
+                print(f"[tts] speaker stream reopened {gap:.2f}s after the last one ended "
+                      f"(mid-reply this is an audible break)")
             if self.before_stream:
                 try:
                     self.before_stream()      # e.g. switch the BT speaker to music mode first
@@ -422,6 +427,8 @@ class Speaker:
         p, self._proc = self._proc, None
         if not p:
             return
+        if not kill:
+            self._closed_at = time.monotonic()   # ended normally (not cut off by "stop")
         if kill and p.poll() is None:
             p.kill()
         try:

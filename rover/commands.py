@@ -30,6 +30,8 @@ MISHEARD = [
     (re.compile(r"\b(go|move|drive|going|moving)\s+(bag|buck|pack|bark|bad|beck)\b", re.I), r"\1 back"),
     (re.compile(r"\bturn\s+(write|rite|wright|ride|bright)\b", re.I), r"turn right"),
     (re.compile(r"\bturn\s+(lift|laughed|lef|loft)\b", re.I), r"turn left"),
+    # "take a right", "take right", "make a left turn", "hang a left" all mean a quarter turn
+    (re.compile(r"\b(?:take|make|hang)\s+(?:a\s+)?(left|right)(?:\s+turn)?\b", re.I), r"turn \1"),
 ]
 # a command somewhere inside a short sentence ("I think we go back", "go forward go forward")
 RE_CMD_ANY = re.compile(
@@ -70,6 +72,12 @@ TIMES = {"once": 1, "twice": 2, "two times": 2, "three times": 3, "thrice": 3, "
 RE_SPIN_N = re.compile(r"^(?:spin|turn|rotate)\s*(?:around\s*)?(?:in a circle\s*)?(once|twice|thrice|two times|three times|2 times|3 times)$", re.I)
 
 
+# "turn right 3 times", "go forward twice": one command repeated
+RE_REPEAT = re.compile(rf"\s+(?:(once|twice|thrice)|{NUM}\s+times?)(?:\s+in a row)?$", re.I)
+MAX_REPEAT = 5          # "spin a hundred times" still ends
+MAX_MOVE_M = 3.0        # longest single drive (the move tool's limit too)
+
+
 def _one(part):
     p = re.sub(r"\s+", " ", FILLER.sub(" ", part)).strip().lower()
     if not p:
@@ -77,6 +85,35 @@ def _one(part):
     m = RE_SPIN_N.match(p)
     if m:
         return ("turn", {"direction": "right", "degrees": 360 * TIMES[m.group(1).lower()]})
+    m = RE_REPEAT.search(p)
+    if m:
+        cmd = _single(p[:m.start()])
+        if cmd is None:
+            return None
+        n = TIMES.get((m.group(1) or "").lower()) or int(_num(m.group(2)))
+        return _repeat(cmd, max(1, min(MAX_REPEAT, n)))
+    return _single(p)
+
+
+def _repeat(cmd, n):
+    """The same step n times, as ONE motion: "turn right 3 times" = one 270 degree turn, so it
+    is said once and drives smoothly instead of stopping and announcing each quarter turn."""
+    name, args = cmd
+    args = dict(args)
+    if name == "turn":
+        args["degrees"] = args["degrees"] * n
+    elif name == "move":
+        if "distance_m" in args:
+            args["distance_m"] = round(min(MAX_MOVE_M, args["distance_m"] * n), 2)
+        if "seconds" in args:
+            args["seconds"] = args["seconds"] * n
+    return (name, args)
+
+
+def _single(p):
+    p = p.strip()
+    if not p:
+        return None
     if RE_STOP.match(p):
         return ("stop", {})
     if RE_AROUND.match(p):
@@ -136,6 +173,9 @@ def parse(text):
     out = []
     for part in parts:
         cmd = _one(part)
+        if cmd is None and out and out[-1][0] in ("turn", "move"):
+            # "turn right and left", "go forward and back": the verb carries over
+            cmd = _one(("turn " if out[-1][0] == "turn" else "go ") + part)
         if cmd is None:
             out = None
             break
@@ -145,8 +185,16 @@ def parse(text):
     return _scan(text)
 
 
+# driving words left over after the commands we understood: then more was asked than we got
+RE_LEFTOVER = re.compile(r"\b(left|right|forwards?|backwards?|ahead|front|turn|spin|rotate|go|come|move|drive|"
+                         r"head|roll|times|twice|thrice|again|degrees?|met(?:er|re)s?|cm|centimet\w*|feet|foot|"
+                         r"steps?|seconds?)\b", re.I)
+
+
 def _scan(text):
-    """Short utterance with a command buried in it: pull the commands out in order."""
+    """Short utterance with a command buried in it: pull the commands out in order.
+    If driving words are left over that weren't understood ("go to the door and turn right"),
+    return None so the whole request goes to the LLM, instead of doing only part of it."""
     words = re.sub(r"\s+", " ", FILLER.sub(" ", text)).split()
     if not words or len(words) > SHORT_WORDS:
         return None
@@ -155,7 +203,12 @@ def _scan(text):
         cmd = _one(m.group(0))
         if cmd and (not out or out[-1] != cmd):   # "go forward go forward" -> once
             out.append(cmd)
-    return out or None
+    if not out:
+        return None
+    rest = FILLER.sub(" ", SPLIT.sub(" ", RE_CMD_ANY.sub(" ", text)))
+    if RE_LEFTOVER.search(rest):
+        return None
+    return out
 
 
 def describe(cmd):
@@ -167,9 +220,9 @@ def describe(cmd):
         return "Stopping."
     if name == "turn":
         d = a.get("degrees", 90)
-        if d >= 720:
+        if d >= 720 and d % 360 == 0:
             return f"Spinning around {d / 360:g} times!"
-        if d >= 360:
+        if d == 360:
             return "Spinning around!"
         if d == 180:
             return "Turning around."
@@ -184,7 +237,13 @@ if __name__ == "__main__":
              "Rover, turn right 45 degrees", "move forward 2 meters and then turn left", "spin",
              "Can you check if anything is in front of you?", "come forward", "drive forward for 3 seconds",
              "What is the capital of Japan?", "Go to the kitchen", "turn 90 degrees left", "back up",
-             "I think we should move forward with the plan", "go forward two steps then turn right and stop"]
+             "I think we should move forward with the plan", "go forward two steps then turn right and stop",
+             # several commands at once / repeats
+             "go front and take right", "turn right 3 times", "go forward and turn right three times",
+             "move forward and take a left", "turn left twice", "go forward 3 times", "turn right and left",
+             "spin twice", "go forward 1 metre then turn around and go forward 1 metre",
+             "go to the door and turn right",          # partly understood -> None (the LLM does it all)
+             "I think we go back"]
     for t in tests:
         r = parse(t)
         print(f"{t!r:55} -> {r}" + (f"   say: {[describe(c) for c in r if c[0] != 'read_distances']}" if r else ""))

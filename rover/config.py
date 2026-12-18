@@ -143,7 +143,12 @@ CLAUDE_MODEL_CHAT = "claude-haiku-5-5"     # chat + driving tools: the fastest t
 CLAUDE_MODEL_DEBATE = "claude-sonnet-5-5"  # debating a person / the other robot: stronger arguments
 CLAUDE_EFFORT = "low"                      # low = shortest wait; "medium"/"high" = more careful
 CLAUDE_THINKING_OFF = True                 # no hidden reasoning before the first word (where allowed)
-CLAUDE_MAX_TOKENS = 1024                   # safety cap per reply (~700 words); replies are NOT cut short
+CLAUDE_MAX_TOKENS = 1024                   # safety cap per reply (~700 words); the word limits below end it first
+# How long the cloud brain talks. The prompt asks for a few sentences; these stop the voice at the
+# first sentence end past the limit, so a chatty answer can't keep a class standing for minutes.
+CLOUD_CHAT_MAX_WORDS = 150                 # normal chat (~1 minute of talking; most replies are far shorter)
+CLOUD_DEBATE_MAX_WORDS = 70                # one turn when debating a person (asked for 2-3 sentences)
+CLOUD_ROBOT_DEBATE_MAX_WORDS = 90          # one turn in a robot debate (asked for ~60 words)
 CLAUDE_HISTORY_TURNS = 20                  # exchanges kept in context on the cloud brain
 CLAUDE_TIMEOUT_S = 30
 CLAUDE_CONNECT_TIMEOUT_S = 4

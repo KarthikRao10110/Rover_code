@@ -75,15 +75,30 @@ def mic_target():
     default = _run("pactl", "get-default-source").strip()
     real = _sources()
     if not getattr(config, "BT_SPEAKER_MIC", True):
-        # never the speaker's mic: recording it would switch the speaker to call mode
+        # prefer a separate mic: recording the speaker's own would switch it to call mode
         if default in real and not default.startswith("bluez_input"):
             return None                                   # the default is a separate mic: use it
         external = [n for n in real if not n.startswith("bluez_input")]
-        return external[0] if external else None
+        if external:
+            return external[0]
+        _warn_no_separate_mic()
+        # No separate mic plugged in. Recording "the default" anyway left the speaker's mic open
+        # while it talked, so the speaker kept flipping to call mode mid-sentence (choppy, broken
+        # speech). Fall back to the speaker's own mic the old way: closed while talking.
     if not default or default in real or _configured_default().startswith("bluez_input"):
         return None     # a real mic, or the speaker's own mic (gone while in music mode): as before
     external = [n for n in real if not n.startswith("bluez_input")]
     return (external or list(real) or [None])[0]
+
+
+_warned = [False]
+
+
+def _warn_no_separate_mic():
+    if not _warned[0]:
+        _warned[0] = True
+        print("[audio] no separate (USB) mic found: listening through the Bluetooth speaker's mic, "
+              "which switches it to call mode between replies. Plug in a USB mic for smoother speech.")
 
 
 def _run(*cmd):
@@ -129,12 +144,14 @@ def uses_bt_mic():
     forced = getattr(config, "MIC_SOURCE", None)
     if forced:
         return forced.startswith("bluez_input")
-    if not getattr(config, "BT_SPEAKER_MIC", True):
-        return False                      # separate mic: the speaker is for sound only
     now = time.monotonic()
     if now - _bt_cache[0] < 2.0:          # asked several times per sentence: cache briefly
         return _bt_cache[1]
     other = [n for n in _sources() if not n.startswith("bluez_input")]
+    if not getattr(config, "BT_SPEAKER_MIC", True) and other:
+        _bt_cache[:] = [now, False]       # separate mic plugged in: the speaker is for sound only
+        return False
+    # (BT_SPEAKER_MIC = False with no separate mic plugged in: the speaker's mic is all there is)
     effective = _run("pactl", "get-default-source").strip()
     configured = _configured_default()
     # While the speaker is in music mode its mic doesn't exist, so the effective default may be
@@ -217,6 +234,7 @@ def call_mode(timeout=4.0, log=print):
             end = time.monotonic() + timeout
             while time.monotonic() < end:
                 if bt_mic_present():
+                    log("[audio] speaker -> call mode (its mic is on)")   # a switch mid-speech = broken audio
                     return True
                 time.sleep(0.05)
             log("[audio] speaker didn't switch back to call mode in time")
@@ -248,6 +266,7 @@ def music_mode(timeout=4.0, log=print):
             while time.monotonic() < end:
                 if _music_ready(card)[0]:
                     time.sleep(0.1)               # let the default sink settle on the new node
+                    log("[audio] speaker -> music mode")
                     return True
                 time.sleep(0.05)
             log("[audio] speaker didn't switch to music mode in time; speaking in call mode")

@@ -1,7 +1,7 @@
 # Rover
 
 Raspberry Pi 5 rover → voice agent with a face, driving, and debate mode. Its brain runs in the
-cloud (Claude API) by default for fast, full-length answers; one tap switches to a local model (works offline).
+cloud (Claude API) by default for fast, fuller answers; one tap switches to a local model (works offline).
 Pin map and all tuning live in `rover/config.py`.
 
 ## Setup on a new Pi 5 (e.g. the second rover)
@@ -18,7 +18,8 @@ API keys), or export `AI_GATEWAY_API_KEY`. To go to Anthropic directly instead, 
 
 Mic: use a separate mic (USB...), set as the system default. The Bluetooth speaker then stays in
 music mode the whole time (`BT_SPEAKER_MIC = False`, the default), so replies start without the
-call-mode/music-mode switch. Set `BT_SPEAKER_MIC = True` to listen through the speaker's own mic again.
+call-mode/music-mode switch. With no separate mic plugged in it falls back to the speaker's own mic
+(closed while talking, as before). Set `BT_SPEAKER_MIC = True` to always use the speaker's mic.
 Not in git (too big), put them in `models/`:
 | file | source |
 |---|---|
@@ -90,7 +91,7 @@ The choice is remembered (`logs/brain_choice.txt`).
 
 | brain | runs on | notes |
 |---|---|---|
-| **Cloud** (default) | Claude via the Vercel AI Gateway: Haiku 5.5 for chat + driving, Sonnet 5.5 for debates | first word in well under a second of LLM time, full-length answers and debate turns, needs internet |
+| **Cloud** (default) | Claude via the Vercel AI Gateway: Haiku 5.5 for chat + driving, Sonnet 5.5 for debates | first word in well under a second of LLM time, answers of a few sentences (`CLOUD_*_MAX_WORDS`), needs internet |
 | Local Qwen (the local default) | `models/llm/Qwen3-4B-Instruct-2507-Q4_0.gguf` in llama-server | offline, ~10 s to first word, short answers |
 | Local LFM | `models/llm/LFM3-Omni-2B-Q4_0.gguf` | offline, ~1 s, weaker; set `LOCAL_BRAIN = "lfm"` to make the button use it |
 

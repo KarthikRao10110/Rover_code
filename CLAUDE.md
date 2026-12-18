@@ -44,7 +44,12 @@ Do the whole job, not just `git pull`:
   Code: `rover/llm_claude.py` (same interface as the local `rover/llm.py` ChatClient).
 - The BRAIN button on the face, the B key or "switch your brain" toggles Cloud and `LOCAL_BRAIN` (Qwen).
   The choice is saved in `logs/brain_choice.txt`. With no internet it falls back to the local brain.
-- On the cloud brain, replies and debate turns have no length limits; on the local brain they stay short.
+- On the cloud brain, replies and debate turns are a few sentences (capped at a sentence end by
+  `CLOUD_CHAT_MAX_WORDS`, `CLOUD_DEBATE_MAX_WORDS`, `CLOUD_ROBOT_DEBATE_MAX_WORDS`); on the local brain
+  they stay one or two short sentences.
+- Choppy or broken speech: `logs/rover.log` shows `[audio] speaker -> call mode` / `-> music mode`
+  (a switch while it talks breaks the audio: check the USB mic) and `[tts] speaker stream reopened`
+  (a gap between sentences).
 
 ## Code conventions
 - Comments explain *why*, in plain words. Every tunable lives in `rover/config.py` with a comment;

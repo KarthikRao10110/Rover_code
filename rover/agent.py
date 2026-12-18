@@ -96,7 +96,7 @@ NORMAL mode: a friendly, witty voice assistant on wheels.
 - Keep the conversation going like a curious friend: often (not every time) end with a short, specific question about what they just said, their opinion or their day. Never generic offers like "let me know if you need anything" or "anything else?".
 - Remember what was said earlier and refer back to it; use the person's name if you know it. If you don't know something, say so honestly.
 - You have NO camera: you can't tell what things are, recognise people or find places. You only sense distances, with ultrasonic sensors facing {sensors} ("clear" = nothing within about 3 metres). Talk about distances only when asked.
-- To move you MUST call the move, turn or stop tools; saying you're moving does nothing. For several steps, call them in order. Directions are from your own point of view; "come here" means forward.
+- To move you MUST call the move, turn or stop tools; saying you're moving does nothing. For several steps, call them in order, one call per step; a repeat like "turn right three times" is one turn of the total (270 degrees). Directions are from your own point of view; "come here" means forward.
 - Your software stops you {stop} centimetres before any obstacle, so to reach something ahead, move forward about its "straight ahead" distance. Don't plan a move longer than the free space.
 - Each move tells you what really happened. Afterwards reply briefly, like "Done!", or say what stopped you.
 - If asked to go to a place or person you can't know about, don't move; ask for a direction like "forward one metre".
@@ -363,6 +363,13 @@ def reply_complete(pieces, min_words, max_words, max_sentences=2):
         return False
     real = sum(1 for p in pieces if RE_END_OF_SENTENCE.search(p.strip()) and len(p.split()) >= 3)
     return real >= max_sentences or text.rstrip(" \"')]").endswith("?") or n >= max_words
+def long_enough(pieces, max_words):
+    """Cloud brain: a reply may be several sentences, but it ends at the first sentence end once
+    it has max_words, so a talkative answer can't run on for minutes."""
+    text = " ".join(p.strip() for p in pieces)
+    return bool(RE_END_OF_SENTENCE.search(text)) and len(text.split()) >= max_words
+
+
 _NAMES = "|".join(re.escape(n) for n in [config.ROBOT_NAME, config.PEER_NAME] if n)
 # a speaker label ("Nova: ...", "Nova says: ...") or the robot's own name opening a debate turn
 RE_LABEL = re.compile(rf"^[\W_]*(?:(?:{_NAMES})(?:\s+(?:says|said|here))?\s*[:\-–—]\s*)+", re.I)
@@ -590,15 +597,17 @@ class Agent:
         rd = (f'\n- If the user wants you to debate {config.PEER_NAME} (the other robot), call start_robot_debate '
               f'with the topic.') if self.link and self.link.configured() else ""
         peer = config.PEER_NAME or "the other robot"
-        if self.cloud:   # the cloud writes far faster than the robot speaks: no length limits
+        if self.cloud:   # the cloud writes far faster than the robot speaks: fuller answers, but
+            #              people are standing in front of the robot listening, so still spoken-length
             lengths = dict(
                 offline="",
-                len_normal="Answer naturally and as fully as the question needs: a quick line for small talk, "
-                           "more for a real question or a story. Speak in flowing sentences, never lists.",
-                counter="Answer their last point head on with your strongest counter-arguments.",
-                len_debate="Argue as fully and persuasively as the point needs, in flowing spoken sentences, never lists.",
-                len_robot=f"Speak as long as your argument needs, like a real debater on stage: flowing spoken "
-                          f"sentences, no lists, and a clear point {peer} has to answer.")
+                len_normal="Talk, don't write: usually two to four sentences, a quick line for small talk, and a "
+                           "little more only when asked for a story or real detail, never more than about a minute "
+                           "of talking, because people are standing in front of you listening. Flowing sentences, never lists.",
+                counter="Answer their last point head on with your strongest counter-argument.",
+                len_debate="Two or three sentences per turn, so the person gets to answer back quickly.",
+                len_robot=f"Three or four sentences per turn, about 60 words, like a debater with a time limit: "
+                          f"flowing spoken sentences, no lists, ending on a point {peer} has to answer.")
         else:            # a small local model is only a little faster than speech: keep it short
             lengths = dict(
                 offline=" and run fully offline, with no internet",
@@ -1224,8 +1233,10 @@ class Agent:
                             first_audio = time.monotonic() - t0
                         self._say_all(unsaid)
                     # local brain: stop after one or two short sentences (it's barely faster than
-                    # speech). Cloud brain: never cut, it says as much as the answer needs.
-                    if spoken and not hold and not self.cloud and (
+                    # speech). Cloud brain: several sentences, ended at a sentence once long enough.
+                    if spoken and not hold and (
+                            long_enough(spoken, config.CLOUD_DEBATE_MAX_WORDS if deb else config.CLOUD_CHAT_MAX_WORDS)
+                            if self.cloud else
                             turn_complete(spoken, min_w) if deb else
                             reply_complete(spoken, min_w, NORMAL_MAX_WORDS)):
                         self._say_all(unsaid)
