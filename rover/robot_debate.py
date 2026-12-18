@@ -10,6 +10,12 @@ Only one robot talks at a time, and nobody waits longer than needed:
      thinking about its answer while I'm still speaking;
   3. when I finish speaking I send "spoken" - only then does the other robot start talking.
 The exact text goes over the network, so speech recognition errors can't derail the debate.
+
+A message can get lost when the Bluetooth link hiccups. Then both robots used to wait for each
+other (four minutes) or one gave up alone while the other kept waiting. Now a robot that hears
+nothing for a while asks the other one where it is ("status"): a turn or "spoken" it missed is
+picked up from the answer, and if the other robot has left the debate it stops too. Every end of
+a debate is sent to the other robot.
 """
 
 import random
@@ -20,7 +26,9 @@ import time
 from . import config
 from .tts import clean_for_speech
 
-TURN_TIMEOUT_S = 240      # no word from the other robot for this long -> give up
+TURN_TIMEOUT_S = 240      # longest wait for the other robot to finish its turn (it keeps answering "status")
+PROBE_AFTER_S = 12        # no message for this long while I wait -> ask the other robot where it is
+GIVE_UP_S = 75            # no sign of life (no message, no answer to "status") for this long -> give up
 VERDICT_WINDOW_S = 60     # after the debate: this long to hear who won (both robots hear everything)
 
 RE_WIN = re.compile(r"\b(won|win|wins|winner|winning|victory|victorious|champion|beat|better|best)\b", re.I)
@@ -107,6 +115,13 @@ class RobotDebate:
         self._lock = threading.Lock()
         self._verdict_until = 0.0      # after a debate: waiting for the audience to say who won
         self._verdict_host = False
+        self.peer_said = []            # the other robot's turns (its mic-heard words are ignored)
+        self._got_turns = set()        # turn numbers received from the other robot (a resend is ignored)
+        self._my_turn = (-1, "")       # my latest turn (number, text), for the other robot's "status"
+        self._my_spoken = -1           # my latest turn that finished playing
+        self._wrapping = False         # the host's wrap-up has started (only once)
+        self._ended = ""               # why my last debate ended ("finished", "timeout", ...)
+        self.after_stop = None         # called after a debate ends (main.py: give the mic back)
 
     # ---- after the debate: who won? ------------------------------------------------------
     def open_verdict(self, host):
@@ -210,6 +225,8 @@ class RobotDebate:
             self._gen += 1
             self.active, self.topic, self.side, self.rounds, self.host = True, topic, side, rounds, host
             self.history = []
+            self.peer_said, self._got_turns = [], set()
+            self._my_turn, self._my_spoken, self._wrapping = (-1, ""), -1, False
         with self._cond:
             self._spoken = -1
         self._last_heard = time.monotonic()
@@ -229,6 +246,7 @@ class RobotDebate:
             self._gen += 1
             self.active = False
             self.thinking = False
+            self._ended = reason
         with self._cond:
             self._cond.notify_all()
         a = self.agent
@@ -241,16 +259,62 @@ class RobotDebate:
         st.debate_topic = st.robot_side = ""
         a._update_hint()
         self.log(f"ended ({reason})")
+        if self.after_stop:
+            try:
+                self.after_stop()
+            except Exception as e:
+                self.log(f"after-stop hook failed: {e}")
 
     def _watchdog(self, gen):
+        started = last_probe = time.monotonic()
+        reached = True                      # did the other robot answer the last "status"?
         while self.active and gen == self._gen:
             time.sleep(2)
+            now = time.monotonic()
             if self.agent.speaker.speaking() or self.thinking:
-                self._last_heard = time.monotonic()
-            elif time.monotonic() - self._last_heard > TURN_TIMEOUT_S:
-                self.log("no reply from the other robot, giving up")
-                self.agent.speaker.say(f"{self.peer} isn't answering, so let's stop here.")
+                self._last_heard = now
+                started = now
+                continue
+            quiet = now - self._last_heard
+            if quiet > PROBE_AFTER_S and now - last_probe > PROBE_AFTER_S:
+                last_probe = now
+                reached = self._probe(gen)
+                if not self.active or gen != self._gen:
+                    return
+            if now - self._last_heard > GIVE_UP_S or now - started > TURN_TIMEOUT_S:
+                why = "isn't answering" if reached else "can't be reached"
+                self.log(f"no sign of the other robot for {now - self._last_heard:.0f}s ({why}), giving up")
+                self.agent.speaker.say(f"{self.peer} isn't answering, so let's stop here." if reached else
+                                       f"I lost contact with {self.peer}, so let's stop here.")
                 self.stop(notify_peer=True, reason="timeout")
+
+    def _probe(self, gen):
+        """Ask the other robot where it is in the debate. Picks up a turn or "spoken" message
+        that got lost, and stops if it has left the debate. Returns True if it answered."""
+        r = self.agent.link.send({"type": "status"}, tries=1, timeout=6.0)
+        if not r or gen != self._gen or not self.active:
+            return bool(r)
+        if not r.get("debating") and r.get("topic") == self.topic and r.get("ended") == "finished":
+            self.log(f"{self.peer} finished the debate (its message was lost)")
+            self.stop(reason="finished")     # it is asking the audience who won
+            self.open_verdict(host=False)
+            return True
+        if not r.get("debating") or r.get("topic") != self.topic:
+            self.log(f"{self.peer} is not in this debate any more ({r}), stopping")
+            self.agent.speaker.say(f"{self.peer} has left the debate, so let's stop here.")
+            self.stop(reason=f"{self.peer} left the debate")
+            return True
+        t, text = r.get("turn", -1), r.get("text") or ""
+        if isinstance(t, int) and t >= 0 and text and t not in self._got_turns:
+            self.log(f"picked up {self.peer}'s turn {t} (its message was lost)")
+            self._got_turn(t, text)
+        sp = r.get("spoken", -1)
+        if isinstance(sp, int) and sp > self._spoken:
+            self.log(f"picked up that {self.peer} finished turn {sp} (its message was lost)")
+            self._got_spoken(sp)
+        if r.get("busy"):                   # thinking or talking: alive, keep waiting
+            self._last_heard = time.monotonic()
+        return True
 
     # ---- messages from the other robot (link thread) ------------------------------------
     def on_message(self, msg):
@@ -280,22 +344,18 @@ class RobotDebate:
             self._begin(msg.get("topic", ""), msg.get("side", "against"),
                         int(msg.get("rounds") or config.ROBOT_DEBATE_ROUNDS), host=False)
             return {"ok": True}
+        if kind == "status":          # the other robot heard nothing for a while: where am I?
+            return {"ok": True, "debating": self.active, "topic": self.topic, "ended": self._ended,
+                    "turn": self._my_turn[0],
+                    "text": self._my_turn[1], "spoken": self._my_spoken,
+                    "busy": bool(self.active and (self.thinking or self.agent.speaker.speaking()))}
         if not self.active:
             return {"ok": False, "error": "not debating"}
         self._last_heard = time.monotonic()
         if kind == "turn":
-            t = int(msg.get("turn", 0))
-            text = msg.get("text", "")
-            self.agent.state.user_text = f"{self.peer}: {text}"
-            if t + 1 < self.total:
-                self._spawn(t + 1, text)
+            self._got_turn(int(msg.get("turn", 0)), msg.get("text", ""))
         elif kind == "spoken":
-            t = int(msg.get("turn", 0))
-            with self._cond:
-                self._spoken = max(self._spoken, t)
-                self._cond.notify_all()
-            if t == self.total - 1 and self.host:
-                threading.Thread(target=self._wrap_up, daemon=True).start()
+            self._got_spoken(int(msg.get("turn", 0)))
         elif kind == "end":
             finished = msg.get("reason") == "finished"
             if not finished:
@@ -305,6 +365,29 @@ class RobotDebate:
             if finished:
                 self.open_verdict(host=False)
         return {"ok": True}
+
+    def _got_turn(self, t, text):
+        """The other robot's turn t (a message, or picked up by _probe). A resend is ignored: a
+        reply lost on the way back made the sender retry, and the turn was answered twice."""
+        with self._lock:
+            if t in self._got_turns:
+                return
+            self._got_turns.add(t)
+            self.peer_said = (self.peer_said + [text])[-4:]
+        self.agent.state.user_text = f"{self.peer}: {text}"
+        if t + 1 < self.total:
+            self._spawn(t + 1, text)
+
+    def _got_spoken(self, t):
+        with self._cond:
+            self._spoken = max(self._spoken, t)
+            self._cond.notify_all()
+        if t == self.total - 1 and self.host:
+            with self._lock:
+                if self._wrapping:
+                    return
+                self._wrapping = True
+            threading.Thread(target=self._wrap_up, daemon=True).start()
 
     # ---- taking a turn -----------------------------------------------------------------
     def _spawn(self, t, opponent_text):
@@ -349,7 +432,8 @@ class RobotDebate:
             self.agent.speaker.release()     # (no-op unless this turn held the speaker open)
 
     def _speak_turn(self, t, opponent_text, gen):
-        from .agent import split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence, strip_label
+        from .agent import (split_sentences, RE_TOOL_LEAK, turn_complete, finish_cut_sentence, strip_label,
+                            cap_turn, DEBATE_MIN_WORDS)
         a, sp = self.agent, self.agent.speaker
         self.history.append({"role": "user", "content": self._message(t, opponent_text)})
         convo = self.history[-8:]
@@ -375,11 +459,17 @@ class RobotDebate:
                 said.extend(pending)
                 pending.clear()
 
-        cloud = a.cloud          # cloud brain: whole arguments, no one-sentence cut
+        cloud = a.cloud
+        limit = config.DEBATE_TURN_MAX_WORDS
+
+        def room():                  # words this turn may still use
+            return max(DEBATE_MIN_WORDS, limit - len(" ".join(said + pending).split()))
         try:
+            # one short sentence per turn on either brain (long turns dragged and the speaker
+            # stuttered more); max_tokens leaves headroom, the turn is cut at its sentence end
             for kind, val in a.llm.stream(messages, slot=config.SLOT_ROBOT_DEBATE, temperature=0.8,
-                                          max_tokens=config.CLAUDE_MAX_TOKENS if cloud
-                                          else int(config.ROBOT_DEBATE_WORDS * 4)):   # headroom: the turn is cut at its sentence end anyway
+                                          max_tokens=int(limit * 2.5) + 20 if cloud
+                                          else int(config.ROBOT_DEBATE_WORDS * 4)):
                 if gen != self._gen:
                     a.llm.cancel()
                     return
@@ -391,14 +481,19 @@ class RobotDebate:
                         if not said and not pending:
                             s = strip_label(s)    # no "Nova: ..." label / own name in front
                         if s and not RE_TOOL_LEAK.search(s):
+                            if len(s.split()) > room():
+                                s, done = cap_turn(s, room()), True   # one long sentence: cut it short
                             pending.append(s)
                             first = False
-                            if not cloud and turn_complete(said + pending):
+                            if done or turn_complete(said + pending):
                                 done = True       # one sentence per turn (a short lead-in doesn't count)
                                 break
-                            if cloud and len(" ".join(said + pending).split()) >= config.CLOUD_ROBOT_DEBATE_MAX_WORDS:
-                                done = True       # long enough: end the turn at this sentence
-                                break
+                    if not done and len(" ".join(said + pending + [buf]).split()) > limit:
+                        tail = buf.strip() if (said or pending) else strip_label(buf.strip())
+                        cut = cap_turn(tail, room()) if tail else ""
+                        if cut and not RE_TOOL_LEAK.search(cut):
+                            pending.append(cut)   # the sentence being written ran too long: end it here
+                        buf, done = "", True
                     if cloud:            # my turn to talk already: speak each sentence as it's written
                         flush()
                     if done:             # speak the whole turn at once (no gap mid-turn)
@@ -431,17 +526,21 @@ class RobotDebate:
                 cut = finish_cut_sentence(tail)
                 if cut:
                     pending.append(cut)
+            if pending and len(" ".join(said + pending).split()) > limit:
+                pending[-1] = cap_turn(pending[-1], max(DEBATE_MIN_WORDS, limit - len(" ".join(said).split())))
         text = " ".join(said + pending).strip() or "I'll let my previous points stand."
         if not said and not pending:
             pending.append(text)
         self.history.append({"role": "assistant", "content": text})
         self.log(f"turn {t} ({self._part(t)}): {text}")
 
-        # let the other robot start thinking now, while I'm still talking
+        # let the other robot start thinking now, while I'm still talking. If the message is lost
+        # (a Bluetooth hiccup), carry on: the other robot asks for it ("status") when it hears
+        # nothing, and the watchdog ends the debate on both robots if it's really gone. Giving up
+        # here used to end the debate on this robot only, leaving the other one waiting.
+        self._my_turn = (t, text)
         if t + 1 < self.total and not a.link.send({"type": "turn", "turn": t, "text": text}):
-            sp.say(f"I lost contact with {self.peer}, so let's stop here.")
-            self.stop(reason="lost contact")
-            return
+            self.log(f"turn {t} didn't reach {self.peer}; it will pick it up when it asks")
         # render my audio now, clause by clause, while the other robot is still talking; when it
         # stops I start at once with what's ready and the rest is rendered while I'm speaking
         pieces = [c for s in pending for c in self._pieces(s)]
@@ -468,7 +567,9 @@ class RobotDebate:
         if gen != self._gen:
             return
         time.sleep(0.4)                     # a natural pause before the other robot answers
-        a.link.send({"type": "spoken", "turn": t})   # after the last turn the host wraps up
+        self._my_spoken = t
+        if not a.link.send({"type": "spoken", "turn": t}):   # after the last turn the host wraps up
+            self.log(f"'spoken {t}' didn't reach {self.peer}; it will pick it up when it asks")
 
     def _wrap_up(self):
         if not self.active:

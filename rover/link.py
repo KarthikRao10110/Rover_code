@@ -122,6 +122,10 @@ class PeerLink:
         self._wake = threading.Event()    # asks the keeper thread to reconnect right now
         self._last_ok = 0.0
         self._was_connected = None
+        # set by main.py to speaker.speaking: while the speaker plays, the keeper doesn't search
+        # for a missing robot. Searching (Bluetooth paging) shares the radio with the speaker's
+        # music stream and made the voice stutter and drop words. Messages still connect at once.
+        self.quiet = None
 
     def start(self):
         self.bt_server = _BtServer(config.LINK_BT_CHANNEL, _Handler)
@@ -214,6 +218,10 @@ class PeerLink:
         """Background: stay connected, ping when idle, reconnect with back-off when down."""
         backoff = 2.0
         while not self._stop.is_set():
+            if self._sock is None and self.quiet and self.quiet():
+                self._wake.clear()
+                self._wake.wait(1.0)          # speaking: search again once the voice stops
+                continue
             with self._lock:
                 if time.monotonic() - self._last_ok >= config.LINK_KEEPALIVE_S or self._sock is None:
                     self._request(self._ping_data(), LINK_PING_TIMEOUT_S)

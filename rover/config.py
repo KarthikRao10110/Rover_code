@@ -144,11 +144,10 @@ CLAUDE_MODEL_DEBATE = "claude-sonnet-5-5"  # debating a person / the other robot
 CLAUDE_EFFORT = "low"                      # low = shortest wait; "medium"/"high" = more careful
 CLAUDE_THINKING_OFF = True                 # no hidden reasoning before the first word (where allowed)
 CLAUDE_MAX_TOKENS = 1024                   # safety cap per reply (~700 words); the word limits below end it first
-# How long the cloud brain talks. The prompt asks for one to-the-point sentence (two at most); these
-# stop the voice at the first sentence end past the limit, so a chatty answer can't run on.
+# How long the cloud brain talks in normal chat. The prompt asks for one to-the-point sentence (two at
+# most); this stops the voice at the first sentence end past the limit, so a chatty answer can't run on.
 CLOUD_CHAT_MAX_WORDS = 60                  # normal chat (a story or detail on request can reach this)
-CLOUD_DEBATE_MAX_WORDS = 35                # one turn when debating a person (asked for one sentence)
-CLOUD_ROBOT_DEBATE_MAX_WORDS = 45          # one turn in a robot debate (asked for one sentence, ~30 words)
+# (Debate turns, cloud or local, are one short sentence: see DEBATE_TURN_MAX_WORDS below.)
 CLAUDE_HISTORY_TURNS = 20                  # exchanges kept in context on the cloud brain
 CLAUDE_TIMEOUT_S = 30
 CLAUDE_CONNECT_TIMEOUT_S = 4
@@ -230,7 +229,11 @@ LINK_BT_CHANNEL = 22                 # RFCOMM channel both robots listen on (1-3
 LINK_KEEPALIVE_S = 5.0               # the link stays connected; ping the other robot this often when idle
 LINK_KEY = "change-me"               # shared secret, must be the same on both robots
 ROBOT_DEBATE_ROUNDS = 5              # turns per robot (opening, 3 rebuttals, closing); the host's setting is used
-ROBOT_DEBATE_WORDS = 20              # max length of each turn (turns are one short sentence)
+ROBOT_DEBATE_WORDS = 20              # each debate turn is ONE sentence; the prompt asks for at most this many words
+# Hard limit for one debate turn (with the other robot or with a person, cloud or local brain).
+# Long turns made the debate drag and gave the speaker more chances to stutter: a sentence that
+# runs past this is cut at its last comma before the limit and ended there with a full stop.
+DEBATE_TURN_MAX_WORDS = 25
 
 # --- Per-robot overrides ------------------------------------------------------------------
 # rover/local_config.py (not shared between robots) can override anything above: name, pins,

@@ -44,9 +44,13 @@ Do the whole job, not just `git pull`:
   Code: `rover/llm_claude.py` (same interface as the local `rover/llm.py` ChatClient).
 - The BRAIN button on the face, the B key or "switch your brain" toggles Cloud and `LOCAL_BRAIN` (Qwen).
   A switch lasts until the next restart: every start tries the cloud (`BRAIN`) first and falls back to the local brain only if the cloud can't be reached.
-- On the cloud brain, replies and debate turns are one to-the-point sentence, two at most (the prompt asks;
-  `CLOUD_CHAT_MAX_WORDS`, `CLOUD_DEBATE_MAX_WORDS`, `CLOUD_ROBOT_DEBATE_MAX_WORDS` stop it at a sentence end);
-  on the local brain they stay one or two short sentences.
+- On the cloud brain, chat replies are one to-the-point sentence, two at most (the prompt asks;
+  `CLOUD_CHAT_MAX_WORDS` stops it at a sentence end); on the local brain one or two short sentences.
+- Debate turns (with a person or the other robot, either brain) are ONE short sentence: the prompt asks for
+  at most `ROBOT_DEBATE_WORDS` (20) words and `DEBATE_TURN_MAX_WORDS` (25) is a hard cut at a comma or word.
+- Robot debate over Bluetooth: a robot that hears nothing for `PROBE_AFTER_S` asks the other one for its
+  state ("status"), picks up a lost turn/"spoken" message from the answer, and stops when the other one has
+  left (`rover/robot_debate.py`). The other robot's words heard through the mic never count as commands.
 - Voice: on the cloud brain the robot speaks with a cloud voice (`rover/tts_cloud.py`: ElevenLabs Flash v2.5
   through the AI Gateway, same key; Lyra = Bella, Nova = Roger, `TTS_CLOUD_*` in config.py). A sentence the cloud
   voice can't deliver within `TTS_CLOUD_TIMEOUT_S` is spoken by Piper and the cloud voice rests 60 s

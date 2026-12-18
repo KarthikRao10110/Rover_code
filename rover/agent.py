@@ -119,6 +119,7 @@ ROBOT DEBATE: a live spoken debate against another robot, {peer}, in front of st
 - Opening: say your side and your strongest reason. Rebuttal: answer {peer}'s last point and show its weakness. Closing: sum up why your side wins, no new points.
 - Speak off the cuff to {peer} and the audience ("Look,", "Sure, but", "Here's the thing:"), varying how you start. Never start with a name or a label like "{name}:", and never say your own name. Don't ask the audience questions.
 - Never invent statistics, studies, dates, quotes or named people, schools or places. Attack the argument, never {peer}; a little wit is welcome.
+- Never tell {peer} to stop, wait or be quiet, and never talk about ending or finishing the debate: {peer}'s microphone hears you, and those words are its commands to end the debate.
 - {len_robot}"""
 
 # ---------------------------------------------------------------- tools -----------
@@ -394,6 +395,21 @@ def finish_cut_sentence(text, min_words=4):
         words.pop()
     t = " ".join(words).rstrip(" ,;:-—–")
     return t + "." if len(t.split()) >= min_words else ""
+
+
+def cap_turn(text, max_words):
+    """A debate turn running past max_words: cut it at its last comma (or semicolon, colon, dash)
+    before the limit, or at the limit, and end it with a full stop. Shorter text comes back as is."""
+    words = text.split()
+    if len(words) <= max_words:
+        return text
+    head = " ".join(words[:max_words])
+    cuts = [m.start() for m in re.finditer(r"[,;:\u2014\u2013]", head)]
+    if cuts and len(head[:cuts[-1]].split()) >= max(DEBATE_MIN_WORDS, int(0.6 * max_words)):
+        head = head[:cuts[-1]]          # a comma close to the limit: a natural place to stop
+    return finish_cut_sentence(head) or head.rstrip(" ,;:-\u2014\u2013") + "."
+
+
 RE_TOOL_LEAK = re.compile(r"\b(set_mode|read_sensors|start_robot_debate|tool call|function call)\b|"
                           r"^\W*(move|turn|stop)\s*\(", re.I)
 
@@ -611,15 +627,16 @@ class Agent:
                            "for a story or for detail, and even then stay under half a minute of talking, because "
                            "people are standing in front of you listening. Flowing sentences, never lists.",
                 counter="Answer their last point head on with your single strongest counter-argument.",
-                len_debate="One sentence per turn: your single sharpest point, so the person gets to answer back quickly.",
-                len_robot=f"One sentence per turn, two short ones at most, about 30 words: a single sharp point that "
-                          f"answers {peer}'s last one, no lists, no warm-up.")
+                len_debate=f"Exactly ONE short sentence per turn, at most {config.ROBOT_DEBATE_WORDS} words: your "
+                           f"single sharpest point, so the person gets to answer back quickly.",
+                len_robot=f"Exactly ONE short sentence per turn, at most {config.ROBOT_DEBATE_WORDS} words: a single "
+                          f"sharp point that answers {peer}'s last one, no lists, no warm-up.")
         else:            # a small local model is only a little faster than speech: keep it short
             lengths = dict(
                 offline=" and run fully offline, with no internet",
                 len_normal="Keep it short: one or two short sentences, under 25 words in total, even when asked for detail.",
                 counter="Answer their last point with ONE strong counter-point.",
-                len_debate="Exactly ONE short sentence per turn, at most 20 words.",
+                len_debate=f"Exactly ONE short sentence per turn, at most {config.ROBOT_DEBATE_WORDS} words.",
                 len_robot=f"Exactly ONE sentence per turn, at most {config.ROBOT_DEBATE_WORDS} words.")
         return dict(name=config.ROBOT_NAME, now=datetime.datetime.now().strftime("%A %d %B %Y"),
                     sensors=sensors, stop=config.OBSTACLE_STOP_CM, robot_debate=rd, peer=peer, **lengths)
@@ -640,6 +657,16 @@ class Agent:
         recent = set(_norm(sp.recent_text(10)))
         return bool(words) and bool(recent) and sum(w in recent for w in words) / len(words) >= 0.8
 
+    def _is_peer_speech(self, text):
+        """During a robot debate: is this the other robot's turn, heard through my mic? Its exact
+        words come over Bluetooth before it speaks, so compare with them. Only phrases of 3+ words:
+        a bare "stop" is always the audience's."""
+        words = _norm(text)
+        known = set(_norm(" ".join(self.robot_debate.peer_said[-2:])))
+        if len(words) < 3 or not known:
+            return False
+        return sum(w in known for w in words) / len(words) >= 0.7
+
     def hear(self, text):
         """Called by the listener thread for every transcript. A transcript marked .tail is only
         the last few seconds of a long phrase (heard while busy): it can only stop things."""
@@ -655,6 +682,11 @@ class Agent:
         if self._is_self_echo(text):
             self.log(f"[echo ignored] {text}")
             st.log_heard(text, "ignored: my own echo", "ignored")
+            return
+        if self.robot_debate.active and self._is_peer_speech(text):
+            # the other robot's debate turn picked up by my mic ("...so let's end this debate",
+            # "Lyra, stop pretending..."): its words used to end the debate on this robot only
+            st.log_heard(text, f"ignored: {config.PEER_NAME or 'the other robot'} talking", "ignored")
             return
         debating = self.robot_debate.active or self.state.mode == "debate"
         if (is_stop(text) or (tail and RE_WAKE_STOP.search(text))
@@ -683,6 +715,10 @@ class Agent:
             return
         self._confirm_off = 0.0
         addressed = self.awake() or RE_WAKE.search(text)
+        if self.robot_debate.active:
+            # no shutting down mid-debate: a topic like "schools should shut down" heard from the
+            # other robot powered this one off. Stop the debate first ("stop", or STOP DEBATE).
+            addressed = False
         if addressed and RE_APP_ONLY.search(text) and RE_SHUTDOWN.match(text):
             st.log_heard(text, "command: close the app", "stop")
             self.shutdown_app(f'heard "{text}"', power_off=False)
@@ -1215,22 +1251,39 @@ class Agent:
             for kind, val in self.llm.stream(messages, tools=tools, slot=slot,
                                              tool_choice="required" if force else None,
                                              temperature=0.8 if st.mode == "debate" else 0.6,
-                                             max_tokens=config.CLAUDE_MAX_TOKENS if self.cloud
-                                             else 150 if st.mode == "debate" else 80):
+                                             max_tokens=(int(config.DEBATE_TURN_MAX_WORDS * 2.5) + 20
+                                                         if st.mode == "debate" else config.CLAUDE_MAX_TOKENS)
+                                             if self.cloud else 150 if st.mode == "debate" else 80):
                 if self._interrupt.is_set():
                     self.llm.cancel()
                     return
                 if kind == "text":
                     buf += val
                     sentences, buf = split_sentences(buf, first, clauses=False)
+                    deb = st.mode == "debate"
                     for s in sentences:
                         if RE_TOOL_LEAK.search(s) or (spoken and RE_FILLER_SENT.search(s)):
                             continue
+                        if deb:   # a debate turn never runs past the limit, even as one long sentence
+                            s = cap_turn(s, max(DEBATE_MIN_WORDS, config.DEBATE_TURN_MAX_WORDS
+                                                - len("".join(spoken).split())))
                         if not hold:
                             unsaid.append(s)
                         spoken.append(s + " ")
                         first = False
-                    deb = st.mode == "debate"
+                    if deb and not hold and len(("".join(spoken) + buf).split()) > config.DEBATE_TURN_MAX_WORDS:
+                        # the sentence being written is already too long: end it here
+                        cut = cap_turn(buf.strip(), max(DEBATE_MIN_WORDS, config.DEBATE_TURN_MAX_WORDS
+                                                        - len("".join(spoken).split())))
+                        if cut and not RE_TOOL_LEAK.search(cut):
+                            unsaid.append(cut)
+                            spoken.append(cut + " ")
+                        buf = ""
+                        self._say_all(unsaid)
+                        self.llm.cancel()
+                        self.log(f"[llm debate] turn cut at {config.DEBATE_TURN_MAX_WORDS} words")
+                        one_sentence = True
+                        break
                     min_w = DEBATE_MIN_WORDS if deb else NORMAL_MIN_WORDS
                     if spoken and not hold and unsaid and len("".join(spoken).split()) >= min_w:
                         # start talking as soon as the first sentence is written; the next one is
@@ -1238,12 +1291,12 @@ class Agent:
                         if first_audio is None:
                             first_audio = time.monotonic() - t0
                         self._say_all(unsaid)
-                    # local brain: stop after one or two short sentences (it's barely faster than
-                    # speech). Cloud brain: several sentences, ended at a sentence once long enough.
+                    # debate (either brain): one sentence per turn. Chat: the local brain stops after one
+                    # or two short sentences (it's barely faster than speech); the cloud brain ends at a
+                    # sentence once long enough.
                     if spoken and not hold and (
-                            long_enough(spoken, config.CLOUD_DEBATE_MAX_WORDS if deb else config.CLOUD_CHAT_MAX_WORDS)
-                            if self.cloud else
                             turn_complete(spoken, min_w) if deb else
+                            long_enough(spoken, config.CLOUD_CHAT_MAX_WORDS) if self.cloud else
                             reply_complete(spoken, min_w, NORMAL_MAX_WORDS)):
                         self._say_all(unsaid)
                         self.llm.cancel()         # one or two short sentences
@@ -1272,6 +1325,9 @@ class Agent:
                 buf, raw_text = "", "".join(spoken).strip()
             elif finish == "length" and buf.strip():
                 buf = finish_cut_sentence(buf)    # cut off mid-sentence: end it neatly
+            if st.mode == "debate" and buf.strip():
+                buf = cap_turn(buf.strip(), max(DEBATE_MIN_WORDS, config.DEBATE_TURN_MAX_WORDS
+                                                - len("".join(spoken).split())))
             if hold:
                 held = ("".join(spoken) + buf).strip()
                 if not calls and RE_CLAIM.search(held):

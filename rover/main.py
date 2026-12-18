@@ -198,14 +198,27 @@ def main():
                         threading.Thread(target=lambda: (time.sleep(0.15), music_mode(log=log)),
                                          name="music-mode", daemon=True).start()
                 else:
-                    def unmute():
-                        if music:
-                            call_mode(log=log)   # don't rely on WirePlumber: switch back ourselves
-                        if not speaker.speaking():
-                            listener.muted = False
                     unmute_timer[0] = threading.Timer(config.POST_SPEECH_MUTE_S, unmute)
                     unmute_timer[0].start()
+
+            def unmute():
+                if speaker.speaking():
+                    return
+                if music and agent.robot_debate.active and uses_bt_mic():
+                    # Robot debate, and the mic is the speaker's own: keep it closed until the
+                    # debate ends. Opening it between turns flipped the speaker to call mode and
+                    # back before every turn (a pause, then the first words cut off). STOP DEBATE
+                    # on the screen still works, and so does "stop the debate" to the other robot.
+                    return
+                if music:
+                    call_mode(log=log)   # don't rely on WirePlumber: switch back ourselves
+                if not speaker.speaking():
+                    listener.muted = False
             speaker.on_state = on_speaking
+            agent.robot_debate.after_stop = lambda: threading.Thread(target=unmute, name="unmute",
+                                                                     daemon=True).start()
+            if link:
+                link.quiet = speaker.speaking
 
             def listen_loop():
                 while state.alive:
