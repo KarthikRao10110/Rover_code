@@ -619,27 +619,51 @@ class FaceRL:
                 x = mx + (i - bars // 2) * 3.0 * u
                 rl.draw_rectangle_rounded(rl.Rectangle(x - 0.8 * u, my - h / 2, 1.6 * u, h), 1.0, 6, col(c))
             return
-        w = self.mouth_w * 30 * u
-        h = max(1.6 * u, self.mouth_h * 13 * u)
-        if st.status == "speaking" or self.mouth_h > 0.08:
-            r = rl.Rectangle(mx - w / 2, my - h / 2, w, h)
-            rl.draw_rectangle_rounded(r, 1.0, 16, col(c))
-            if h > 4 * u:  # dark inner mouth
-                ir = rl.Rectangle(mx - w * 0.36, my - h * 0.28, w * 0.72, h * 0.56)
-                rl.draw_rectangle_rounded(ir, 1.0, 16, col(mixc(BG, c, 0.25)))
-            return
-        # idle: smile curve
+        # Talking: the top lip is a straight line and only the lower lip drops in a curve with the
+        # sound, so the mouth stays wide (never a round "O" ring). Not talking: the smile curve.
+        # Width only shifts a little with the viseme so the face keeps its friendly shape.
         smile = self.p["smile"]
-        pts = []
-        for i in range(21):
-            t = i / 20
-            x = mx + (t - 0.5) * 20 * u
-            y = my - 1.5 * u + smile * 4.5 * u * math.sin(math.pi * t)  # +smile bulges down = smile
-            pts.append((x, y))
+        w = 20 * u * (1 + 0.35 * (self.mouth_w - 0.5))
+        rest_h = MOUTH["rest"][1]
+        opening = max(0.0, self.mouth_h - rest_h) * 13 * u if st.status == "speaking" else \
+            max(0.0, self.mouth_h - 0.06) * 13 * u
+        n = 24
+        top, bot = [], []
+        for i in range(n + 1):
+            t = i / n
+            s = math.sin(math.pi * t)
+            x = mx + (t - 0.5) * w
+            if st.status == "speaking":
+                y = my - 0.5 * u                          # straight top lip
+            else:
+                y = my - 1.5 * u + smile * 4.5 * u * s    # +smile bulges down = smile
+            top.append((x, y))
+            bot.append((x, y + opening * s ** 0.5))
         th = 1.7 * u
-        for a, b in zip(pts, pts[1:]):
-            rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), th, col(c))
-        for e in (pts[0], pts[-1]):
+        if opening > 0.6 * u:
+            inner = col(mixc(BG, c, 0.22))
+            for (a, b), (d, e) in zip(zip(top, bot), zip(top[1:], bot[1:])):
+                rl.draw_triangle(rl.Vector2(*a), rl.Vector2(*b), rl.Vector2(*e), inner)
+                rl.draw_triangle(rl.Vector2(*a), rl.Vector2(*e), rl.Vector2(*d), inner)
+            if opening > 3.5 * u:  # tongue: a soft crescent resting on the lower lip
+                tongue = col(mixc(BG, c, 0.5))
+                th_t = (opening - 3.5 * u) * 0.45
+                for i in range(n):
+                    (x0, y0), (x1, y1) = bot[i], bot[i + 1]
+                    k0 = math.sin(math.pi * i / n) ** 1.5
+                    k1 = math.sin(math.pi * (i + 1) / n) ** 1.5
+                    a, b = rl.Vector2(x0, y0 - th_t * k0), rl.Vector2(x0, y0)
+                    d, e = rl.Vector2(x1, y1 - th_t * k1), rl.Vector2(x1, y1)
+                    rl.draw_triangle(a, b, e, tongue)
+                    rl.draw_triangle(a, e, d, tongue)
+            lips = (top, bot)
+        else:
+            lips = (top,)
+        for pts in lips:
+            for a, b in zip(pts, pts[1:]):
+                rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), th, col(c))
+                rl.draw_circle_v(rl.Vector2(*b), th / 2, col(c))
+        for e in (top[0], top[-1]):
             rl.draw_circle(int(e[0]), int(e[1]), th / 2, col(c))
 
     def _text(self, font, text, size, color, center_x, y, max_w, max_lines, from_end=True):
