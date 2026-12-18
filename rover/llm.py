@@ -127,7 +127,7 @@ class Brain:
         self.fell_back = ""
         if self.is_api:
             try:
-                self._start_api()
+                self._start_api(boot=fallback)
                 return
             except Exception as e:
                 loc = self.local_name() if fallback and config.CLAUDE_FALLBACK_TO_LOCAL else None
@@ -145,14 +145,17 @@ class Brain:
         self.proc = subprocess.Popen(server_cmd(self.cfg), stdout=log, stderr=subprocess.STDOUT)
         wait_ready(port, timeout=300, proc=self.proc)
 
-    def _start_api(self):
-        """No local model: free the CPU and RAM (stop any llama-server), check the API answers."""
+    def _start_api(self, boot=True):
+        """No local model: free the CPU and RAM (stop any llama-server), check the API answers.
+        boot=False (a spoken or BRAIN-button switch): no waiting for the network, which is only for
+        a slow Wi-Fi start; a switch made with no internet answers straight away."""
         for cfg in config.BRAINS.values():
             if cfg.get("port") and is_ready(cfg["port"]):
                 self._kill_port(cfg["port"])
         from .llm_claude import check, gateway
-        _wait_for_dns(config.AI_GATEWAY_URL if gateway() else "https://api.anthropic.com",
-                      getattr(config, "CLAUDE_BOOT_NET_WAIT_S", 45), self.log)
+        if boot:
+            _wait_for_dns(config.AI_GATEWAY_URL if gateway() else "https://api.anthropic.com",
+                          getattr(config, "CLAUDE_BOOT_NET_WAIT_S", 45), self.log)
         t = time.monotonic()
         check()                                    # checks key + internet
         self.log(f"[brain] cloud brain ready via {'Vercel AI Gateway' if gateway() else 'Anthropic'} "

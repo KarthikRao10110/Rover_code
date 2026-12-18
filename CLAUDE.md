@@ -44,9 +44,13 @@ Do the whole job, not just `git pull`:
   Code: `rover/llm_claude.py` (same interface as the local `rover/llm.py` ChatClient).
 - The BRAIN button on the face, the B key or "switch your brain" toggles Cloud and `LOCAL_BRAIN` (Qwen).
   A switch lasts until the next restart: every start tries the cloud (`BRAIN`) first and falls back to the local brain only if the cloud can't be reached.
-- On the cloud brain, replies and debate turns are a few sentences (capped at a sentence end by
-  `CLOUD_CHAT_MAX_WORDS`, `CLOUD_DEBATE_MAX_WORDS`, `CLOUD_ROBOT_DEBATE_MAX_WORDS`); on the local brain
-  they stay one or two short sentences.
+- On the cloud brain, replies and debate turns are one to-the-point sentence, two at most (the prompt asks;
+  `CLOUD_CHAT_MAX_WORDS`, `CLOUD_DEBATE_MAX_WORDS`, `CLOUD_ROBOT_DEBATE_MAX_WORDS` stop it at a sentence end);
+  on the local brain they stay one or two short sentences.
+- Voice: on the cloud brain the robot speaks with a cloud voice (`rover/tts_cloud.py`: ElevenLabs Flash v2.5
+  through the AI Gateway, same key; Lyra = Bella, Nova = Roger, `TTS_CLOUD_*` in config.py). A sentence the cloud
+  voice can't deliver within `TTS_CLOUD_TIMEOUT_S` is spoken by Piper and the cloud voice rests 60 s
+  (`[tts] cloud voice failed` in the log). On the local brain it's always Piper.
 - Choppy or broken speech: `logs/rover.log` shows `[audio] speaker -> call mode` / `-> music mode`
   (a switch while it talks breaks the audio: check the USB mic) and `[tts] speaker stream reopened`
   (a gap between sentences).

@@ -12,6 +12,8 @@ LINK_KEY = "pick-any-secret"         # same on both robots
 # its own voice, so the audience can tell the two robots apart: Nova is male, Lyra keeps the
 # default female lessac voice
 TTS_VOICE = "models/piper/en_US-hfc_male-medium.onnx"
+# on the cloud brain it speaks with a cloud voice instead, picked by name (Nova: Roger, male);
+# to try another ElevenLabs voice, set its voice id:  TTS_CLOUD_VOICE = "..."
 
 # the other robot
 PEER_NAME = "Lyra"

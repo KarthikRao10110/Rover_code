@@ -82,7 +82,8 @@ mic → Silero VAD → Parakeet STT → wake word → router ─┬ "stop" ─�
                                                       ├ normal chat ────→ brain + tools  (cloud: Haiku 5.5 / local: slot 0)
                                                       ├ debate a person → brain, argues the other side (cloud: Sonnet 5.5 / local: slot 1)
                                                       └ robot debate ───→ robot_debate.py + link.py   (cloud: Sonnet 5.5 / local: slot 2)
-LLM text streams → sentence splitter → Piper TTS → speaker (starts talking while still writing)
+LLM text streams → sentence splitter → voice → speaker (starts talking while still writing)
+                  (cloud brain: ElevenLabs cloud voice via the AI Gateway; local brain, or a slow cloud sentence: Piper)
 ```
 ### Cloud or local brain
 The **BRAIN** button in the top-right corner of the face (or **B**, or "Lyra, switch your brain")
@@ -91,7 +92,7 @@ The switch lasts until the next restart: every start tries the cloud first, and 
 
 | brain | runs on | notes |
 |---|---|---|
-| **Cloud** (default) | Claude via the Vercel AI Gateway: Haiku 5.5 for chat + driving, Sonnet 5.5 for debates | first word in well under a second of LLM time, answers of a few sentences (`CLOUD_*_MAX_WORDS`), needs internet |
+| **Cloud** (default) | Claude via the Vercel AI Gateway: Haiku 5.5 for chat + driving, Sonnet 5.5 for debates | first word in well under a second of LLM time, short, to-the-point answers of one or two sentences (`CLOUD_*_MAX_WORDS`), needs internet |
 | Local Qwen (the local default) | `models/llm/Qwen3-4B-Instruct-2507-Q4_0.gguf` in llama-server | offline, ~10 s to first word, short answers |
 | Local LFM | `models/llm/LFM3-Omni-2B-Q4_0.gguf` | offline, ~1 s, weaker; set `LOCAL_BRAIN = "lfm"` to make the button use it |
 
@@ -174,7 +175,8 @@ Stop it: say "stop the debate", tap the screen, or `tools.debate --stop`.
 | `rover/llm.py` | brains (cloud / local), llama-server launcher + streaming client |
 | `rover/llm_claude.py` | cloud brain: Claude (Vercel AI Gateway or direct) with the same interface |
 | `rover/stt.py` | always-on listener (VAD + Parakeet) |
-| `rover/tts.py` | streaming Piper voice + mouth envelope |
+| `rover/tts.py` | streaming voice (Piper locally) + mouth envelope |
+| `rover/tts_cloud.py` | cloud voice on the cloud brain: ElevenLabs Flash v2.5 via the AI Gateway (Lyra: Bella, Nova: Roger; `TTS_CLOUD_*` in config.py) |
 | `rover/face_rl.py` | animated face (raylib, GPU): expressions + lip sync |
 | `rover/face.py` | simple fallback face (pygame) |
 | `rover/audio.py` | keeps the Bluetooth speaker/mic connected |

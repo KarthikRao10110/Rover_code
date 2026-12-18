@@ -1,4 +1,6 @@
 """Streaming text-to-speech: Kokoro (natural) or Piper (fast) -> PipeWire (pw-play).
+On the cloud brain a cloud voice (rover/tts_cloud.py, ElevenLabs via the AI Gateway) speaks
+instead, with Piper taking over any sentence the cloud voice can't deliver in time.
 
 say() queues sentences. A synth thread renders them while a player thread plays the
 previous one. All sentences of one reply go into ONE pw-play stream (with a short natural
@@ -115,6 +117,12 @@ class Speaker:
             self.syn = SynthesisConfig(length_scale=config.TTS_SPEED, noise_scale=config.TTS_EXPRESSION,
                                        noise_w_scale=config.TTS_RHYTHM)  # livelier, less "announcement"
             self.rate = self.voice.config.sample_rate
+        # the cloud voice (on while the cloud brain runs: use_cloud_voice); Piper/Kokoro is the fallback
+        self.cloud_voice = None
+        self._cloud_on = False
+        if getattr(config, "TTS_CLOUD", False):
+            from .tts_cloud import CloudVoice
+            self.cloud_voice = CloudVoice(self.rate)
         self.on_state = on_state or (lambda speaking: None)
         self.before_stream = None         # called (blocking) before each pw-play stream opens
         self._text_q = queue.Queue()
@@ -138,6 +146,20 @@ class Speaker:
         threading.Thread(target=self._play_loop, name="tts-play", daemon=True).start()
 
     # ---- public ----------------------------------------------------------------
+    def use_cloud_voice(self, on):
+        """The cloud brain is running (on) or not: speak with the cloud voice, or the local one."""
+        on = bool(on) and self.cloud_voice is not None
+        if on != self._cloud_on:
+            print(f"[tts] voice: {'cloud (' + self.cloud_voice.model + ')' if on else 'local'}")
+        self._cloud_on = on
+        if on:
+            self.cloud_voice.warm()
+
+    def warm(self):
+        """Someone started talking: open the cloud voice's connection before the reply needs it."""
+        if self._cloud_on:
+            self.cloud_voice.warm()
+
     def say(self, text):
         text = clean_for_speech(text)
         if not text:
@@ -262,8 +284,9 @@ class Speaker:
     def viseme(self):
         """Current mouth shape for lip sync ("rest" when silent)."""
         vis = self._visemes
-        if not vis:
-            return "rest"
+        if not vis:   # cloud voice / Kokoro: no phoneme timings, so shape the mouth by loudness
+            lv = self.mouth_level()
+            return "AA" if lv > 0.65 else "E" if lv > 0.4 else "C" if lv > 0.15 else "rest"
         start, timeline = vis
         sample = (time.monotonic() - start - BT_LATENCY_S) * self.rate
         if sample < 0:
@@ -284,6 +307,11 @@ class Speaker:
     # ---- threads -----------------------------------------------------------------
     def _render(self, text):
         """text -> (int16 PCM bytes, viseme timeline). Never raises."""
+        if self._cloud_on:
+            x = self.cloud_voice.render(text)
+            if x is not None and len(x):
+                return self._finish_cloud(x), []      # no phonemes: the mouth follows the loudness
+            # (failed or slow: this sentence falls through to the local voice)
         if self.kokoro is not None:
             return self._render_kokoro(text)
         try:
@@ -317,6 +345,14 @@ class Speaker:
             print(f"[tts] synth failed: {e}")
             return b"", []
 
+    def _finish_cloud(self, x):
+        """Trim the clip's own lead/tail silence (the stream adds the pauses) and set loudness."""
+        loud = np.nonzero(np.abs(x) > 0.01)[0]
+        if len(loud):
+            x = x[max(0, loud[0] - int(0.03 * self.rate)): loud[-1] + int(0.06 * self.rate)]
+        pcm = (np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes()
+        return self._boost(pcm, getattr(config, "TTS_CLOUD_GAIN", 2.0))
+
     def _kokoro_speed(self, text):
         """Kokoro speed (>1 faster), with the same small per-sentence variation as Piper."""
         speed = config.TTS_KOKORO_SPEED
@@ -349,9 +385,9 @@ class Speaker:
         return self._SynthesisConfig(length_scale=speed, noise_scale=expr, noise_w_scale=config.TTS_RHYTHM)
 
     @staticmethod
-    def _boost(pcm):
+    def _boost(pcm, gain=None):
         """Make the voice louder: gain + tanh soft limiter (peaks round off instead of clipping)."""
-        g = getattr(config, "TTS_GAIN", 1.0)
+        g = getattr(config, "TTS_GAIN", 1.0) if gain is None else gain
         if g <= 1.0 or not pcm:
             return pcm
         a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0

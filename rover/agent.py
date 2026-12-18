@@ -364,8 +364,8 @@ def reply_complete(pieces, min_words, max_words, max_sentences=2):
     real = sum(1 for p in pieces if RE_END_OF_SENTENCE.search(p.strip()) and len(p.split()) >= 3)
     return real >= max_sentences or text.rstrip(" \"')]").endswith("?") or n >= max_words
 def long_enough(pieces, max_words):
-    """Cloud brain: a reply may be several sentences, but it ends at the first sentence end once
-    it has max_words, so a talkative answer can't run on for minutes."""
+    """Cloud brain: the prompt asks for one sentence (two at most); this ends a reply at the first
+    sentence end once it has max_words, so a talkative answer can't run on."""
     text = " ".join(p.strip() for p in pieces)
     return bool(RE_END_OF_SENTENCE.search(text)) and len(text.split()) >= max_words
 
@@ -504,6 +504,8 @@ class Agent:
         self.llm = brain.make_client()
         self.llm_bg = brain.make_client()
         self.state.brain = brain.label
+        if hasattr(self.speaker, "use_cloud_voice"):
+            self.speaker.use_cloud_voice(brain.is_api)    # cloud brain -> cloud voice
 
     @property
     def cloud(self):
@@ -516,6 +518,8 @@ class Agent:
         so the reply doesn't have to reconnect first (free, at most every CLAUDE_KEEPALIVE_S)."""
         if self.cloud and hasattr(self.llm, "warm_connection"):
             self.llm.warm_connection()
+        if hasattr(self.speaker, "warm"):
+            self.speaker.warm()
 
     def busy(self):
         return self._busy.is_set() or self.robot_debate.thinking or self.switching
@@ -598,17 +602,18 @@ class Agent:
         rd = (f'\n- If the user wants you to debate {config.PEER_NAME} (the other robot), call start_robot_debate '
               f'with the topic.') if self.link and self.link.configured() else ""
         peer = config.PEER_NAME or "the other robot"
-        if self.cloud:   # the cloud writes far faster than the robot speaks: fuller answers, but
-            #              people are standing in front of the robot listening, so still spoken-length
+        if self.cloud:   # the cloud writes far faster than the robot speaks, but people standing in
+            #              front of the robot want the point, not a speech: one sentence, two at most
             lengths = dict(
                 offline="",
-                len_normal="Talk, don't write: usually two to four sentences, a quick line for small talk, and a "
-                           "little more only when asked for a story or real detail, never more than about a minute "
-                           "of talking, because people are standing in front of you listening. Flowing sentences, never lists.",
-                counter="Answer their last point head on with your strongest counter-argument.",
-                len_debate="Two or three sentences per turn, so the person gets to answer back quickly.",
-                len_robot=f"Three or four sentences per turn, about 60 words, like a debater with a time limit: "
-                          f"flowing spoken sentences, no lists, ending on a point {peer} has to answer.")
+                len_normal="Get straight to the point: answer in one sentence, two only when the question really "
+                           "needs it. No preamble, no repeating the question, no filler. Say more only when asked "
+                           "for a story or for detail, and even then stay under half a minute of talking, because "
+                           "people are standing in front of you listening. Flowing sentences, never lists.",
+                counter="Answer their last point head on with your single strongest counter-argument.",
+                len_debate="One sentence per turn: your single sharpest point, so the person gets to answer back quickly.",
+                len_robot=f"One sentence per turn, two short ones at most, about 30 words: a single sharp point that "
+                          f"answers {peer}'s last one, no lists, no warm-up.")
         else:            # a small local model is only a little faster than speech: keep it short
             lengths = dict(
                 offline=" and run fully offline, with no internet",

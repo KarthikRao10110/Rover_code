@@ -144,11 +144,11 @@ CLAUDE_MODEL_DEBATE = "claude-sonnet-5-5"  # debating a person / the other robot
 CLAUDE_EFFORT = "low"                      # low = shortest wait; "medium"/"high" = more careful
 CLAUDE_THINKING_OFF = True                 # no hidden reasoning before the first word (where allowed)
 CLAUDE_MAX_TOKENS = 1024                   # safety cap per reply (~700 words); the word limits below end it first
-# How long the cloud brain talks. The prompt asks for a few sentences; these stop the voice at the
-# first sentence end past the limit, so a chatty answer can't keep a class standing for minutes.
-CLOUD_CHAT_MAX_WORDS = 150                 # normal chat (~1 minute of talking; most replies are far shorter)
-CLOUD_DEBATE_MAX_WORDS = 70                # one turn when debating a person (asked for 2-3 sentences)
-CLOUD_ROBOT_DEBATE_MAX_WORDS = 90          # one turn in a robot debate (asked for ~60 words)
+# How long the cloud brain talks. The prompt asks for one to-the-point sentence (two at most); these
+# stop the voice at the first sentence end past the limit, so a chatty answer can't run on.
+CLOUD_CHAT_MAX_WORDS = 60                  # normal chat (a story or detail on request can reach this)
+CLOUD_DEBATE_MAX_WORDS = 35                # one turn when debating a person (asked for one sentence)
+CLOUD_ROBOT_DEBATE_MAX_WORDS = 45          # one turn in a robot debate (asked for one sentence, ~30 words)
 CLAUDE_HISTORY_TURNS = 20                  # exchanges kept in context on the cloud brain
 CLAUDE_TIMEOUT_S = 30
 CLAUDE_CONNECT_TIMEOUT_S = 4
@@ -172,6 +172,14 @@ TTS_PAUSE_S = 0.22                 # breathing gap between sentences (x1.2 after
 TTS_PAUSE_CLAUSE_S = 0.12          # gap after a piece cut at a comma (normal chat only)
 TTS_GAIN = 3.0                     # loudness boost via soft limiter (1 = off, 3 = ~+7 dB, 4 = ~+8 dB, rougher)
 TTS_RHYTHM = 1.0                   # timing variation between sounds (Piper noise_w; voice default 0.8)
+# Cloud voice: on the cloud brain the robot speaks with a natural cloud voice (through the AI Gateway,
+# same key); Piper above speaks on the local brain and takes over any sentence the cloud voice misses.
+TTS_CLOUD = True                   # False = always Piper
+TTS_CLOUD_MODEL = "elevenlabs/eleven-flash-v2.5"   # the fastest gateway voice model (measured 2026-12-18)
+TTS_CLOUD_VOICE = None             # ElevenLabs voice id; None = by robot name (Lyra: Bella, Nova: Roger)
+TTS_CLOUD_SPEED = 1.0              # 0.7-1.2; 1 = the voice's natural pace
+TTS_CLOUD_GAIN = 2.0               # loudness boost (cloud audio starts louder than Piper's, so less than TTS_GAIN)
+TTS_CLOUD_TIMEOUT_S = 4.0          # a sentence slower than this is spoken by Piper instead
 CONTINUATION_WAIT_S = 0.8          # unfinished-sounding phrase: wait this long for the rest (was 1.5)
 VAD_MIN_SILENCE_S = 0.6            # silence that ends a phrase (was 0.9). Lower = answers sooner,
                                    # but a pause mid-sentence may cut you off (it is joined back if
