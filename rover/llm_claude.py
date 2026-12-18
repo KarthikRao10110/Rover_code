@@ -51,6 +51,14 @@ def gateway():
     return getattr(config, "CLOUD_PROVIDER", "anthropic") == "vercel"
 
 
+def gateway_key():
+    """The AI Gateway key, or None. The "..." placeholder copied from local_config.example.py
+    counts as missing (sending it got a refusal and a silent fall back to the local brain)."""
+    key = getattr(config, "AI_GATEWAY_API_KEY", None) or os.environ.get("AI_GATEWAY_API_KEY") or ""
+    key = key.strip()
+    return key if key.strip(".") else None
+
+
 def client():
     """One client for everything: requests reuse the same open HTTPS connection."""
     global _client
@@ -63,7 +71,7 @@ def client():
                 max_retries=1,       # a voice reply that needs several retries is too late anyway
             )
             if gateway():
-                key = getattr(config, "AI_GATEWAY_API_KEY", None) or os.environ.get("AI_GATEWAY_API_KEY")
+                key = gateway_key()
                 if not key:
                     raise CloudUnavailable("no AI_GATEWAY_API_KEY (put it in rover/local_config.py)")
                 _client = anthropic.Anthropic(

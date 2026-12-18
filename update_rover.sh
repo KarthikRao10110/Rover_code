@@ -35,12 +35,21 @@ fi
 .venv/bin/python - <<'EOF'
 import os
 from rover import config
+from rover.llm import CHOICE_FILE
+from rover.llm_claude import gateway_key
 print(f"robot name:     {config.ROBOT_NAME}")
 print(f"default brain:  {config.BRAIN} (local brain for the switch: {config.LOCAL_BRAIN})")
+try:
+    saved = open(CHOICE_FILE).read().strip()
+except OSError:
+    saved = ""
+if saved and saved != config.BRAIN:
+    print(f"saved choice:   {saved} -> it starts on that, not {config.BRAIN}. To go back: say "
+          f"\"use your cloud brain\", tap BRAIN, or delete {os.path.relpath(CHOICE_FILE)}")
 print(f"cloud provider: {config.CLOUD_PROVIDER}")
 if config.CLOUD_PROVIDER == "vercel":
-    ok = bool(config.AI_GATEWAY_API_KEY or os.environ.get("AI_GATEWAY_API_KEY"))
-    print(f"gateway key:    {'set' if ok else 'MISSING -> add AI_GATEWAY_API_KEY = \"...\" to rover/local_config.py'}")
+    ok = bool(gateway_key())
+    print(f"gateway key:    {'set' if ok else 'MISSING (or still the ... placeholder) -> put the real key in AI_GATEWAY_API_KEY in rover/local_config.py'}")
 else:
     ok = bool(config.ANTHROPIC_API_KEY or os.environ.get("ANTHROPIC_API_KEY"))
     print(f"anthropic key:  {'set' if ok else 'MISSING (or use ant auth login)'}")

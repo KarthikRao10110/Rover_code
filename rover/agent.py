@@ -521,7 +521,8 @@ class Agent:
         return self._busy.is_set() or self.robot_debate.thinking or self.switching
 
     # ---- switching brains (the BRAIN button, the B key, or "switch your brain") ------
-    def switch_brain(self, name=None):
+    def switch_brain(self, name=None, remember=True):
+        """remember=False for an automatic fallback: the robot isn't stuck on it after a restart."""
         b = self.brain
         if b is None or self.switching:
             return
@@ -536,9 +537,9 @@ class Agent:
             self.speaker.say("I can't switch my brain in the middle of a debate.")
             return
         self.switching = True               # set before the thread starts: blocks a double tap
-        threading.Thread(target=self._switch_brain, args=(name,), name="brain-switch", daemon=True).start()
+        threading.Thread(target=self._switch_brain, args=(name, remember), name="brain-switch", daemon=True).start()
 
-    def _switch_brain(self, name):
+    def _switch_brain(self, name, remember=True):
         st, b = self.state, self.brain
         old = b.name
         try:
@@ -553,11 +554,11 @@ class Agent:
                              "Okay, switching to my local brain. Give me a minute.")
             t = time.monotonic()
             try:
-                b.switch(name)
+                b.switch(name, remember=remember)
             except Exception as e:
                 self.log(f"[brain] {label} failed to start: {e}; going back")
                 st.info = "that brain didn't start, going back..."
-                b.switch(old)
+                b.switch(old, remember=False)   # the owner's choice stays saved: tried again next start
             self.set_brain(b)
             st.info = "warming up the new brain..."
             self.warm_up()
@@ -812,7 +813,7 @@ class Agent:
                     local = self.brain.local_name() if self.brain and config.CLAUDE_FALLBACK_TO_LOCAL else None
                     if local:
                         self.speaker.say("I can't reach my cloud brain right now, so I'm switching to my local one.")
-                        self.switch_brain(local)
+                        self.switch_brain(local, remember=False)   # back on the cloud after a restart
                     else:
                         self.speaker.say("I can't reach my cloud brain right now. Check the internet and try again.")
             except Exception as e:

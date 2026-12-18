@@ -176,17 +176,21 @@ class Brain:
                 p.kill()
                 p.wait(5)
 
-    def switch(self, name):
+    def switch(self, name, remember=True):
+        """remember=False: a stop-gap (the cloud dropped out), not the owner's choice, so the next
+        start tries the remembered brain again. (Saving every fallback left a robot on the local
+        brain for good after a single Wi-Fi blip.)"""
         if name not in config.BRAINS or not _installed(name):
             raise ValueError(f"brain '{name}' isn't installed")
         self.stop()
         self.name = name
-        try:
-            os.makedirs(os.path.dirname(CHOICE_FILE), exist_ok=True)
-            with open(CHOICE_FILE, "w") as f:
-                f.write(name + "\n")
-        except OSError:
-            pass
+        if remember:
+            try:
+                os.makedirs(os.path.dirname(CHOICE_FILE), exist_ok=True)
+                with open(CHOICE_FILE, "w") as f:
+                    f.write(name + "\n")
+            except OSError:
+                pass
         self.start(fallback=False)
 
     @staticmethod
