@@ -124,7 +124,7 @@ BRAINS = {
 }
 # The BRAIN button (B key, "switch your brain") toggles between the cloud and LOCAL_BRAIN.
 # "use your cloud brain" / "use your local brain" / "go offline" pick one directly.
-BRAIN = "claude"                   # default brain (used when logs/brain_choice.txt doesn't exist yet)
+BRAIN = "claude"                   # brain every start begins with (cloud; falls back to LOCAL_BRAIN if unreachable)
 LOCAL_BRAIN = "qwen"               # the local brain the switch goes to
 LLM = BRAINS["qwen"]               # (kept for older code; the running brain is in rover/llm.py)
 

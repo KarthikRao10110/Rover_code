@@ -35,17 +35,9 @@ fi
 .venv/bin/python - <<'EOF'
 import os
 from rover import config
-from rover.llm import CHOICE_FILE
 from rover.llm_claude import gateway_key
 print(f"robot name:     {config.ROBOT_NAME}")
-print(f"default brain:  {config.BRAIN} (local brain for the switch: {config.LOCAL_BRAIN})")
-try:
-    saved = open(CHOICE_FILE).read().strip()
-except OSError:
-    saved = ""
-if saved and saved != config.BRAIN:
-    print(f"saved choice:   {saved} -> it starts on that, not {config.BRAIN}. To go back: say "
-          f"\"use your cloud brain\", tap BRAIN, or delete {os.path.relpath(CHOICE_FILE)}")
+print(f"brain at start: {config.BRAIN}, every start (falls back to {config.LOCAL_BRAIN} only if the cloud is unreachable)")
 print(f"cloud provider: {config.CLOUD_PROVIDER}")
 if config.CLOUD_PROVIDER == "vercel":
     ok = bool(gateway_key())

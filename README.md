@@ -87,7 +87,7 @@ LLM text streams → sentence splitter → Piper TTS → speaker (starts talking
 ### Cloud or local brain
 The **BRAIN** button in the top-right corner of the face (or **B**, or "Lyra, switch your brain")
 toggles between the two. "Lyra, use your cloud brain" / "use your local brain" / "go offline" pick one.
-The choice is remembered (`logs/brain_choice.txt`).
+The switch lasts until the next restart: every start tries the cloud first, and uses the local brain only if the cloud can't be reached.
 
 | brain | runs on | notes |
 |---|---|---|

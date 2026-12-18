@@ -64,10 +64,6 @@ def wait_ready(port, timeout=180, proc=None):
     raise TimeoutError(f"llama-server on port {port} not ready after {timeout}s")
 
 
-# (a new file name: robots that saved "lfm" in the old logs/brain.txt start on the cloud now)
-CHOICE_FILE = os.path.join(ROOT, "logs", "brain_choice.txt")
-
-
 class Brain:
     """Which brain is running: the cloud (Claude API) or a local model in llama-server.
     Only one llama-server at a time (two would fight over CPU and RAM); on the cloud brain none
@@ -77,17 +73,12 @@ class Brain:
         self.log_path = log_path
         self.log = log
         self.proc = None
-        self.name = self._saved()
+        # Every start begins on the default brain (the cloud): a switch made with the BRAIN
+        # button only lasts until the next restart, and start() falls back to the local brain
+        # by itself when the cloud can't be reached.
+        self.name = config.BRAIN if config.BRAIN in config.BRAINS and _installed(config.BRAIN) \
+            else (self.local_name() or config.BRAIN)
         self.fell_back = ""            # set when the cloud couldn't be reached at start
-
-    @staticmethod
-    def _saved():
-        try:
-            with open(CHOICE_FILE) as f:
-                name = f.read().strip()
-        except OSError:
-            name = ""
-        return name if name in config.BRAINS and _installed(name) else config.BRAIN
 
     @property
     def cfg(self):
@@ -160,6 +151,8 @@ class Brain:
             if cfg.get("port") and is_ready(cfg["port"]):
                 self._kill_port(cfg["port"])
         from .llm_claude import check, gateway
+        _wait_for_dns(config.AI_GATEWAY_URL if gateway() else "https://api.anthropic.com",
+                      getattr(config, "CLAUDE_BOOT_NET_WAIT_S", 45), self.log)
         t = time.monotonic()
         check()                                    # checks key + internet
         self.log(f"[brain] cloud brain ready via {'Vercel AI Gateway' if gateway() else 'Anthropic'} "
@@ -177,20 +170,12 @@ class Brain:
                 p.wait(5)
 
     def switch(self, name, remember=True):
-        """remember=False: a stop-gap (the cloud dropped out), not the owner's choice, so the next
-        start tries the remembered brain again. (Saving every fallback left a robot on the local
-        brain for good after a single Wi-Fi blip.)"""
+        """Switch brains until the next restart. Nothing is saved (remember is ignored): every
+        start tries the cloud (BRAIN) first and falls back to the local brain only if needed."""
         if name not in config.BRAINS or not _installed(name):
             raise ValueError(f"brain '{name}' isn't installed")
         self.stop()
         self.name = name
-        if remember:
-            try:
-                os.makedirs(os.path.dirname(CHOICE_FILE), exist_ok=True)
-                with open(CHOICE_FILE, "w") as f:
-                    f.write(name + "\n")
-            except OSError:
-                pass
         self.start(fallback=False)
 
     @staticmethod
@@ -199,6 +184,26 @@ class Brain:
         end = time.monotonic() + 10
         while is_ready(port) and time.monotonic() < end:
             time.sleep(0.3)
+
+
+def _wait_for_dns(url, timeout, log=print):
+    """At boot Wi-Fi/DNS is often not up yet; wait for it (up to timeout s) instead of
+    falling back to the local brain straight away."""
+    import socket
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname
+    end, said = time.monotonic() + timeout, False
+    while True:
+        try:
+            socket.getaddrinfo(host, 443)
+            return
+        except OSError:
+            if time.monotonic() >= end:
+                return              # let check() raise the real error
+            if not said:
+                log(f"[brain] waiting for the network ({host})...")
+                said = True
+            time.sleep(1)
 
 
 def is_api(name):

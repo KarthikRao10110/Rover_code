@@ -43,7 +43,7 @@ Do the whole job, not just `git pull`:
   `CLAUDE_MODEL_CHAT` (Haiku 5.5) for chat and driving, `CLAUDE_MODEL_DEBATE` (Sonnet 5.5) for debates.
   Code: `rover/llm_claude.py` (same interface as the local `rover/llm.py` ChatClient).
 - The BRAIN button on the face, the B key or "switch your brain" toggles Cloud and `LOCAL_BRAIN` (Qwen).
-  The choice is saved in `logs/brain_choice.txt`. With no internet it falls back to the local brain.
+  A switch lasts until the next restart: every start tries the cloud (`BRAIN`) first and falls back to the local brain only if the cloud can't be reached.
 - On the cloud brain, replies and debate turns are a few sentences (capped at a sentence end by
   `CLOUD_CHAT_MAX_WORDS`, `CLOUD_DEBATE_MAX_WORDS`, `CLOUD_ROBOT_DEBATE_MAX_WORDS`); on the local brain
   they stay one or two short sentences.
