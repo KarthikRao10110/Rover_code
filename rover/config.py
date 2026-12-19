@@ -81,6 +81,10 @@ KEYBOARD_DRIVE = True      # drive with keyboard/gamepad while the main app runs
 ULTRASONIC_MAX_CM = 300            # readings beyond this = "nothing there"
 ULTRASONIC_TIMEOUT_S = 0.03        # ~5 m round trip
 ULTRASONIC_GAP_S = 0.012           # pause between sensors to avoid cross-talk
+ULTRASONIC_MEDIAN_N = 3            # report the median of this many pings: drops single false short readings
+                                   # (2026-12-09: rear read 6 cm once between 105 and 113 cm) and single misses
+ULTRASONIC_HOLD_CM = 60            # if a sensor that just saw something closer than this suddenly hears nothing,
+ULTRASONIC_HOLD_S = 0.4            # keep reporting that distance this long instead of "clear"
 OBSTACLE_STOP_CM = 25              # every move stops when a sensor in the direction of travel is closer than this
                                    # (10 was too short: at 0.5 m/s the rover covered it before the stop took hold)
 SLOW_ZONE_CM = 35                  # ...and slows down to AUTO_MIN_SPEED once something is closer than this

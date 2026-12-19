@@ -9,6 +9,7 @@ their pings don't cross-talk.
     arr.min_front()  -> nearest front reading or None
 """
 
+import collections
 import threading
 import time
 
@@ -59,6 +60,8 @@ class UltrasonicArray:
         self._dist = {s.name: None for s in self.sensors}
         self._stamp = {s.name: 0.0 for s in self.sensors}
         self._ok = {s.name: False for s in self.sensors}  # ever got a valid echo?
+        self._hist = {s.name: collections.deque(maxlen=config.ULTRASONIC_MEDIAN_N) for s in self.sensors}
+        self._seen = {s.name: (None, 0.0) for s in self.sensors}   # last real echo (cm, time)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -100,13 +103,31 @@ class UltrasonicArray:
             return None
         return max(cm, 2.0)     # under 2 cm = something right against it: never treat that as clear
 
+    def _filter(self, name, cm, now):
+        """Median of the last few pings, so one stray short reading doesn't stop the rover and
+        one missed echo doesn't read as clear. If the echo vanishes right after something close
+        was seen, keep reporting that for a moment: an HC-SR04 often loses a near or angled
+        obstacle, and "clear" is the dangerous answer."""
+        h = self._hist[name]
+        h.append(float("inf") if cm is None else cm)
+        if cm is not None:
+            self._seen[name] = (cm, now)
+        med = sorted(h)[len(h) // 2]
+        if med != float("inf"):
+            return med
+        last, t = self._seen[name]
+        if last is not None and last < config.ULTRASONIC_HOLD_CM and now - t < config.ULTRASONIC_HOLD_S:
+            return last
+        return None
+
     def _run(self):
         while not self._stop.is_set():
             for s in self.sensors:
                 cm = self.ping(s)
+                now = time.monotonic()
                 with self._lock:
-                    self._dist[s.name] = cm
-                    self._stamp[s.name] = time.monotonic()
+                    self._dist[s.name] = self._filter(s.name, cm, now)
+                    self._stamp[s.name] = now
                     if cm is not None:
                         self._ok[s.name] = True
                 time.sleep(config.ULTRASONIC_GAP_S)
