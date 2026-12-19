@@ -21,6 +21,13 @@ WINDOW = 512  # Silero VAD frame size at 16 kHz (32 ms)
 PREROLL_S = 0.4   # VAD fires ~0.25-0.3 s into speech: add this much audio before each phrase
 POSTROLL_S = 0.2  # ...and a little after, so trailing soft sounds aren't clipped
 RING_S = 70       # seconds of recent audio kept for that
+MUTED_LEAD_S = 0.6  # audio kept from just before the mic unmutes: someone who starts talking the
+                    # moment the robot stops (before listening resumes) keeps their first words
+EARLY_START_S = 1.0 # a phrase the VAD starts this soon after unmuting gets all of that audio
+                    # (right after a reset the VAD took ~0.6 s to notice speech already going on)
+PAD_S = 0.3         # silence put around a phrase that starts mid-word (no quiet lead-in): Parakeet
+                    # returned NOTHING for one (tested 2026-12-19). Phrases that already start
+                    # quietly are left alone: padding those changed some words for the worse.
 MODELS = "models"
 
 
@@ -42,6 +49,37 @@ class ListenerConfig:
     silent_timeout: float = 3.0      # no data at all from the mic for this long -> error
     save_dir: str | None = None      # keep the last few phrases as WAV files (diagnostics)
     save_keep: int = 30
+    gate_db: float = 0.0             # background-voice gate: this much quieter than the speaker = silence (0 = off)
+    gate_fade_db_s: float = 1.0      # the speaker's reference level fades this fast (per second of listening)
+
+
+def level_db(x):
+    return 20.0 * np.log10(float(np.sqrt(np.mean(x * x))) + 1e-6)
+
+
+def phrase_level_db(seg):
+    """How loud a phrase is: the 80th percentile of its 32 ms frame levels, so pauses between
+    words and one loud bang don't count."""
+    n = len(seg) // WINDOW
+    if n == 0:
+        return level_db(seg)
+    frames = seg[: n * WINDOW].reshape(n, WINDOW)
+    return float(np.percentile(20.0 * np.log10(np.sqrt(np.mean(frames ** 2, axis=1)) + 1e-6), 80))
+
+
+def trim_quiet_end(seg, floor_db, keep_s=0.3):
+    """Cut the end of a phrase that is quieter than floor_db (other voices after the speaker
+    stopped), keeping keep_s of margin so soft last sounds survive. The start is left alone:
+    the recognizer does better with the quiet lead-in."""
+    n = len(seg) // WINDOW
+    if n == 0:
+        return seg
+    frames = seg[: n * WINDOW].reshape(n, WINDOW)
+    loud = np.flatnonzero(20.0 * np.log10(np.sqrt(np.mean(frames ** 2, axis=1)) + 1e-6) >= floor_db)
+    if len(loud) == 0:
+        return seg
+    keep = int(keep_s * RATE)
+    return seg[: min(len(seg), (loud[-1] + 1) * WINDOW + keep)]
 
 
 def make_recognizer(threads=4):
@@ -159,6 +197,10 @@ class Listener:
     def transcribe(self, samples):
         with self._asr_lock:
             s = self.recognizer.create_stream()
+            head = samples[: int(0.1 * RATE)]
+            if len(samples) > RATE and level_db(head) > phrase_level_db(samples) - 6.0:
+                pad = np.zeros(int(PAD_S * RATE), dtype=np.float32)
+                samples = np.concatenate([pad, samples, pad])
             s.accept_waveform(RATE, samples)
             self.recognizer.decode_stream(s)
             return s.result.text.strip()
@@ -181,20 +223,53 @@ class Listener:
         ring = np.zeros(RING_S * RATE, dtype=np.float32)   # circular buffer of fed audio
         fed = 0                                             # samples fed to the VAD so far
         dt = WINDOW / RATE
+        # Background-voice gate. ref_db = how loud the person talking to the robot was (their last
+        # phrase, fading slowly); smooth_db = this moment's level (~0.1 s average); phrase_peak =
+        # loudest moment of the phrase going on now. When the audio stays far below that for
+        # min_silence, the phrase is ended right there (VAD flush), even if others keep talking.
+        # The VAD itself always gets the real audio: feeding it silence instead reset its state and
+        # made it miss the speaker's next words.
+        gate = self.cfg.gate_db
+        ref_db, smooth_db, phrase_peak, quiet_s = -120.0, -120.0, -120.0, 0.0
+        # While muted (robot talking / thinking) the USB mic keeps recording: the last
+        # MUTED_LEAD_S of it is kept and put in front of the ring when listening resumes, so a
+        # phrase the VAD starts right away can include words said just before.
+        held, held_n = [], int(MUTED_LEAD_S / dt)
+        vad_base = 0                                        # ring index of the VAD's sample 0
         for chunk in chunks:
             if chunk is None:                   # recording closed while muted
                 self.level = 0.0
                 self.vad.reset()
-                fed = 0
+                fed = vad_base = 0
+                held = []                       # (recording was closed: nothing to carry over)
                 continue
             self.last_audio = time.monotonic()
             if self.muted or self.hold():       # not listening now: no VAD, no transcription (CPU)
                 self.level = 0.0
                 self.vad.reset()
-                fed, in_speech, preroll = 0, False, []
+                fed, in_speech, preroll, vad_base = 0, False, [], 0
+                phrase_peak, quiet_s = -120.0, 0.0
+                held = (held + [chunk])[-held_n:]
                 continue
+            if held:                            # just unmuted: the held audio goes first
+                lead = np.concatenate(held)
+                ring[: len(lead)] = lead
+                fed = vad_base = len(lead)
+                preroll, held = held[-10:], []
             self.level = float(np.sqrt(np.mean(chunk**2)))
             self.vad.accept_waveform(chunk)
+            if gate:
+                smooth_db = 0.7 * smooth_db + 0.3 * level_db(chunk)
+                ref_db -= self.cfg.gate_fade_db_s * dt
+                if self.vad.is_speech_detected():
+                    phrase_peak = max(phrase_peak, smooth_db)
+                    floor = max(ref_db, phrase_peak - 3.0) - gate   # peak - 3 dB ~ a phrase's typical level
+                    quiet_s = quiet_s + dt if smooth_db < floor else 0.0
+                    if quiet_s >= self.cfg.min_silence:
+                        self.vad.flush()          # the speaker has stopped: end the phrase now
+                        quiet_s = 0.0
+                else:
+                    quiet_s = 0.0
             pos = fed % len(ring)
             ring[pos:pos + len(chunk)] = chunk[: len(ring) - pos]
             if pos + len(chunk) > len(ring):
@@ -221,19 +296,30 @@ class Listener:
                 self._phrase_gen += 1  # stale partials for this phrase are dropped
                 front = self.vad.front
                 seg = np.array(front.samples, dtype=np.float32)
-                start = int(front.start)
+                early = int(front.start) < EARLY_START_S * RATE   # began right as the mic unmuted
+                start = int(front.start) + vad_base
                 self.vad.pop()
                 # widen the phrase with audio from just before/after what the VAD kept
-                a = max(0, start - int(PREROLL_S * RATE), fed - len(ring) + 1)
+                a = max(0 if early else start - int(PREROLL_S * RATE), fed - len(ring) + 1)
                 b = min(fed, start + len(seg) + int(POSTROLL_S * RATE))
                 if a < start and b > a:
                     idx = np.arange(a, b) % len(ring)
                     seg = ring[idx].copy()
                 rms = float(np.sqrt(np.mean(seg**2)))
+                if gate:      # cut the quiet end (other voices after the speaker's words)
+                    seg = trim_quiet_end(seg, max(ref_db, phrase_peak - 3.0) - gate)
+                    rms = float(np.sqrt(np.mean(seg**2)))
+                phrase_peak = -120.0
                 if rms < self.cfg.min_rms:
                     if self.on_dropped:
                         self.on_dropped("too quiet, skipped")
                     continue
+                if gate:
+                    lvl = phrase_level_db(seg)
+                    if lvl < ref_db - gate:
+                        if self.on_dropped:
+                            self.on_dropped(f"background voice ({ref_db - lvl:.0f} dB quieter), skipped")
+                        continue
                 limit = self.max_phrase_s()
                 tail = bool(limit and len(seg) / RATE > limit)
                 if tail:        # too long to transcribe while busy: only check how it ENDS
@@ -244,6 +330,8 @@ class Listener:
                 if self.cfg.save_dir:
                     self._save(seg, text)
                 if text:
+                    if gate:   # follow this voice from now on (also a softer one that got through)
+                        ref_db = lvl
                     yield TailText(text) if tail else text
                 elif self.on_dropped:
                     self.on_dropped("noise, no words")

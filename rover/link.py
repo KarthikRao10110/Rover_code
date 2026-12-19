@@ -251,6 +251,15 @@ class PeerLink:
         self.log(f"[link] couldn't send '{msg.get('type')}' to {config.PEER_NAME or 'the other robot'}")
         return None
 
+    def tell(self, msg, timeout=3.0):
+        """Best effort, for small notices like "I'm talking": sent only if the link is already
+        up (never pages for the other robot, which would make this robot's voice stutter), one
+        try, no "couldn't send" log. Returns True if the other robot answered."""
+        if not self.configured() or not self.connected:
+            return False
+        with self._lock:
+            return self._request(_encode(msg), timeout) is not None
+
     def check(self):
         """Is the other robot reachable RIGHT NOW? Returns (its Bluetooth address, round-trip ms)
         or (None, None)."""

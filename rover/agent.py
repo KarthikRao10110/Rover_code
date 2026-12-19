@@ -238,6 +238,24 @@ RE_SWITCH_BRAIN = re.compile(r"\b(switch|change|swap|toggle)\b.{0,20}\b(brains?|
 RE_BRAIN_CLOUD = re.compile(r"\b(cloud|online|internet|claude)\b|\bgo online\b", re.I)
 RE_BRAIN_LOCAL = re.compile(r"\b(local|offline|own|qwen)\b", re.I)
 RE_TOPIC = re.compile(r"\b(?:about|on|over|regarding|whether|that|topic(?: is)?:?)\s+(.+)$", re.I)
+# "I will debate you what should AI be banned": a topic straight after "debate you" (no "about")
+RE_TOPIC_AFTER_YOU = re.compile(r"\bdebat\w*\s+(?:with\s+)?(?:you|me)\s+(?!about\b|on\b|over\b)(.+)$", re.I)
+# An explicit (new) topic: "the topic is ...", "the debate is about ...", "let's debate about ...",
+# "how about ...". During confirmation it replaces the old topic instead of counting as yes/no
+# ("Okay, fine. The debate is about X" used to confirm the OLD topic because it starts with "okay").
+RE_NEW_TOPIC = re.compile(
+    r"\b(?:topic|debate|subject)\s+(?:is|will be|should be|would be|can be|is going to be)\s+(?:about\s+|on\s+)?(.+)$|"
+    r"\b(?:let'?s|we can|we could|can we|could we|i want to|i'd like to|we should)\s+debate\s+(?:about|on)\s+(.+)$|"
+    r"\bhow about\s+(.+)$", re.I)
+# "the topic is fine": that's a yes, not a new topic called "fine"
+RE_TOPIC_OK = re.compile(r"^\W*(fine|good|great|nice|ok|okay|correct|right|perfect|interesting)\W*$", re.I)
+# "something else", "another topic", "change it": a different topic, not the topic itself
+RE_SOMETHING_ELSE = re.compile(r"\b(?:something|anything)\s+else\b|\b(?:another|a different|different|other|new)\s+"
+                               r"(?:one|topic|subject|thing)\b|\bchange\s+(?:it|that|the topic|topic)\b|"
+                               r"\bnot\s+(?:this|that)(?:\s+(?:one|topic))?\b", re.I)
+# "I'm against it", "I am for it", "I'll take the negative": a side, which also means "yes, start"
+RE_USER_SIDE = re.compile(r"\b(?:i'?m|i am|i'll be|i will be|i'll take|i take|i choose|i pick)\s+(?:the\s+)?"
+                          r"(against|for|in favou?r|pro|con|negative|positive|opposing|supporting)\b", re.I)
 RE_SIDE_AGAINST = re.compile(r"\byou (?:argue|take|are|be|go) (?:the )?(?:against|no|con|negative|opposing)\b", re.I)
 # "start pair debate", "robot debate", "debate each other" -> robot vs robot
 # (speech recognition often hears "pair" as "pear" / "peer" / "bear")
@@ -282,7 +300,11 @@ TOPIC_JUNK = {"start", "begin", "a", "an", "the", "debate", "debating", "debates
               "bear", "robot", "robots", "with", "mode", "please", "let's", "lets", "let", "us", "now",
               "okay", "ok", "do", "have", "go", "and", "me", "you", "we", "i", "to", "for", "about", "on",
               "each", "other", "yes", "no", "um", "uh", "hey", "hi", "hello", "can", "could", "want",
-              "wanna", "should", "shall", "new", "topic", "it", "this", "that", "some", "something"}
+              "wanna", "should", "shall", "new", "topic", "it", "this", "that", "some", "something",
+              # "no, maybe something else", "about what?": no topic in there
+              "what", "else", "maybe", "anything", "another", "different", "other", "one", "instead",
+              "actually", "rather", "think", "guess", "so", "but", "not", "is", "be"}
+MAX_TOPIC_WORDS = 20                 # longer = a ramble or background talk: ask for a few words
 TOPIC_JUNK |= {w.lower() for n in config.WAKE_WORDS + config.PEER_NAMES + [config.ROBOT_NAME] for w in n.split() if w}
 
 
@@ -440,12 +462,40 @@ def split_sentences(buf, first, clauses=True):
     return out, buf
 
 
+def first_sentence(text):
+    """Up to the first sentence end: 'something. About what?' -> 'something'
+    (whatever comes after is usually someone else talking, or a new thought)."""
+    return re.split(r"(?<=[.!?])\s+", text.strip(), maxsplit=1)[0]
+
+
+def strip_no(text):
+    """'No, no, maybe homework' -> 'maybe homework' (every leading no, not just the first)."""
+    prev = None
+    while prev != text:
+        prev, text = text, RE_NO.sub("", text, count=1)
+    return text
+
+
+def extract_new_topic(text):
+    """An explicit topic: 'Okay, fine. The debate is about X. Can you...' -> 'X'."""
+    m = RE_NEW_TOPIC.search(text or "")
+    if not m:
+        return ""
+    topic = first_sentence(next(g for g in m.groups() if g))
+    return clean_topic(re.sub(r"^(the topic of|the question of|the idea that|that)\s+", "", topic, flags=re.I))
+
+
 def extract_topic(text):
     """'debate Nova about whether homework should be banned' -> 'whether homework should be banned'."""
     m = RE_TOPIC.search(text)
-    if not m:
-        return ""
-    topic = m.group(0) if m.group(0).lower().startswith("whether") else m.group(1)
+    if m:
+        topic = m.group(0) if m.group(0).lower().startswith("whether") else m.group(1)
+    else:
+        m = RE_TOPIC_AFTER_YOU.search(text)
+        if not m:
+            return ""
+        topic = m.group(1)
+    topic = first_sentence(topic)
     topic = re.sub(r"^(the topic of|the question of|the idea that|this:?)\s+", "", topic.strip(), flags=re.I)
     topic = RE_SIDE_AGAINST.split(topic)[0]
     topic = re.sub(r"[\s,.;:!?]*(and )?(you|i) (argue|take)\b.*$", "", topic, flags=re.I)
@@ -1005,7 +1055,7 @@ class Agent:
         self._setup = {"kind": kind, "side": side, "topic": "", "tries": 0, "asked": time.monotonic()}
         topic = clean_topic(topic)
         if valid_topic(topic):
-            self._ask_confirm(topic)
+            self._offer_topic(topic)
         else:
             self._ask_topic()
         return "ok: asked the user to confirm the debate topic. Say nothing more."
@@ -1015,6 +1065,20 @@ class Agent:
         s["topic"] = ""
         who = f"{config.PEER_NAME} and I" if s["kind"] == "robot" else "we"
         self._setup_say(f"Sorry, what topic should {who} debate?" if again else f"Sure, what should {who} debate about?")
+
+    def _offer_topic(self, topic):
+        """Ask to confirm a topic, unless it's a long ramble (background talk, or the person
+        thinking out loud): then ask for it in a few words."""
+        s = self._setup
+        if len(topic.split()) > MAX_TOPIC_WORDS:
+            s["topic"] = ""
+            s["tries"] += 1
+            if s["tries"] >= SETUP_MAX_TRIES:
+                self._give_up_setup("Let's skip the debate for now.")
+            else:
+                self._setup_say("Sorry, that was long. Say the topic in a few words?")
+            return
+        self._ask_confirm(topic)
 
     def _ask_confirm(self, topic, again=False):
         s = self._setup
@@ -1045,18 +1109,34 @@ class Agent:
                 return rest
             self._give_up_setup("Okay, no debate, let's just chat.")
             return None
-        if RE_YES.match(t) and s["topic"]:        # confirmed
+        # "The topic is X" / "The debate is about X": a new topic, even mid-confirmation
+        new = extract_new_topic(t)
+        if valid_topic(new) and new.lower() != s["topic"].lower() and not RE_TOPIC_OK.match(new):
+            self._offer_topic(new)
+            return None
+        if s["topic"] and (RE_YES.match(t) or RE_USER_SIDE.search(t)):   # confirmed ("I'm against it" too)
             self._setup = None
+            if RE_USER_SIDE.search(t):
+                s["user_side"] = RE_USER_SIDE.search(t).group(1).lower()
             self._start_debate(s)
+            return None
+        # "No, maybe something else", "another topic": ask again (it is not the topic itself)
+        if RE_SOMETHING_ELSE.search(t):
+            rest = clean_topic(extract_topic(t) or strip_no(RE_SOMETHING_ELSE.sub("", t)))
+            if valid_topic(rest):
+                self._offer_topic(rest)
+            else:
+                s["topic"] = ""
+                self._setup_say("Okay, what topic instead, or say cancel?")
             return None
         if not_a_topic(t):                        # "who are you?": not a topic, just talk
             self._setup = None
             self.log("[debate setup] dropped: the user asked something else")
             return text
         if not s["topic"]:                        # waiting for a topic
-            topic = clean_topic(extract_topic(t) or RE_NO.sub("", t, count=1))
+            topic = clean_topic(extract_topic(t) or strip_no(t))
             if valid_topic(topic):
-                self._ask_confirm(topic)
+                self._offer_topic(topic)
                 return None
             s["tries"] += 1
             if s["tries"] >= SETUP_MAX_TRIES:
@@ -1065,9 +1145,9 @@ class Agent:
                 self._ask_topic(again=True)
             return None
         if RE_NO.match(t):                        # "no" or "no, school uniforms"
-            rest = clean_topic(extract_topic(t) or RE_NO.sub("", t, count=1))
+            rest = clean_topic(extract_topic(t) or strip_no(t))
             if valid_topic(rest):
-                self._ask_confirm(rest)
+                self._offer_topic(rest)
             else:
                 s["topic"] = ""
                 self._setup_say("Okay, what topic instead, or say cancel?")
@@ -1085,7 +1165,10 @@ class Agent:
             self.start_robot_debate(s["topic"], s["side"])
             return
         self.set_mode("debate", topic=s["topic"])
-        self.speaker.say("Great, tell me your side and I'll argue the other one.")
+        if s.get("user_side"):                    # they already said "I'm against it"
+            self.speaker.say("Great, go ahead, I'll argue the other side.")
+        else:
+            self.speaker.say("Great, tell me your side and I'll argue the other one.")
 
     # ---- shutdown command -------------------------------------------------------------
     def shutdown_app(self, reason="", power_off=False):

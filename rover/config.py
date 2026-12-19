@@ -215,6 +215,21 @@ MIC_SOURCE = None
 BT_SPEAKER_MIC = False
 BT_MUSIC_WHILE_SPEAKING = True       # speak in music mode (A2DP: louder, clearer); the mic is closed while talking
 MIC_SILENT_TIMEOUT_S = 3.0           # no audio data at all for this long -> mic is gone
+# USB mic hardware settings, applied at startup. Its Auto Gain Control boosted the gain whenever
+# the speaker paused, so voices across the room got in; near full gain a close voice clipped.
+MIC_HW_GAIN = 50                     # % of the mic's capture gain (None = leave it alone)
+MIC_HW_AGC = False
+# Background-voice gate: sound this many dB quieter than the person talking to the robot counts
+# as silence, so a phrase ends when they stop instead of running on with other people's voices,
+# and a whole phrase that quiet is dropped. The reference level slowly fades (MIC_GATE_FADE_DB_S
+# per second of listening) so a softer speaker can still get in. 0 = off.
+MIC_GATE_DB = 15.0
+MIC_GATE_FADE_DB_S = 1.0
+# The other robot tells this one while it talks (over the Bluetooth link), and this robot ignores
+# its mic meanwhile, plus this long after (speaker delay / room echo).
+PEER_VOICE_TAIL_S = 1.0
+PEER_TALKING_REPEAT_S = 3.0          # while talking, repeat "I'm talking" to the other robot this often,
+PEER_TALKING_HOLD_S = 7.0            # and it ignores its mic this long after each one (if "stopped" is lost)
 
 # --- Turn-taking ---------------------------------------------------------------------
 # Strictly one at a time: the mic is muted while the robot talks and anything heard while it is

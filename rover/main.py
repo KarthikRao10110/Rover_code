@@ -88,10 +88,14 @@ def main():
                 state.info = "speaker/mic not connected - turn it on, retrying..."
 
             state.info = "loading ears..."
+            from .audio import set_mic_hardware
+            set_mic_hardware(log)                # USB mic: auto gain off, sane gain (no clipping)
             from .stt import Listener, ListenerConfig
             listener = Listener(ListenerConfig(mic_target=mic_target,   # re-checked each time the mic opens
                                                threads=config.STT_THREADS,
                                                min_silence=config.VAD_MIN_SILENCE_S,
+                                               gate_db=config.MIC_GATE_DB,
+                                               gate_fade_db_s=config.MIC_GATE_FADE_DB_S,
                                                silent_timeout=config.MIC_SILENT_TIMEOUT_S,
                                                save_dir=os.path.join(LOG_DIR, "utterances")
                                                if config.SAVE_UTTERANCES else None),
@@ -134,8 +138,20 @@ def main():
                 raise RuntimeError(f"the language model ({brain.label}) didn't start, see logs/llm.log")
             state.brain = brain.label            # (the cloud may have fallen back to the local brain)
 
+            # The other robot says when it starts/stops talking (and repeats "talking" every few
+            # seconds), so this one can ignore its mic meanwhile: otherwise its voice, heard
+            # through the mic, was taken for a person talking to this robot.
+            peer_voice_until = [0.0]
+
+            def on_link_message(m):
+                if m.get("type") == "speaking":
+                    peer_voice_until[0] = time.monotonic() + (
+                        config.PEER_TALKING_HOLD_S if m.get("on") else config.PEER_VOICE_TAIL_S)
+                    return {"ok": True}
+                return parts["agent"].robot_debate.on_message(m)
+
             from .link import PeerLink
-            link = PeerLink(on_message=lambda m: parts["agent"].robot_debate.on_message(m), log=log)
+            link = PeerLink(on_message=on_link_message, log=log)
             agent = Agent(state, speaker, rover, sensors, link=link,
                           wake_word=config.WAKE_WORD and not args.no_wake_word, log=log)
             agent.on_shutdown = shutdown         # voice command "shut down" closes the app
@@ -165,7 +181,7 @@ def main():
             # Listen only when the robot is done: from the moment it starts thinking until its
             # reply ends, the mic is ignored (no speech detection, no transcription), so all the
             # CPU goes to the reply. (It is muted while talking anyway.) Tap the screen to stop it.
-            listener.hold = agent.busy
+            listener.hold = lambda: agent.busy() or time.monotonic() < peer_voice_until[0]
             # While thinking or in a robot debate, only short phrases ("stop", "stop the debate")
             # are worth transcribing: everything longer is ignored anyway, and transcribing it
             # steals CPU from the LLM (background chatter halved its speed).
@@ -219,6 +235,24 @@ def main():
                                                                      daemon=True).start()
             if link:
                 link.quiet = speaker.speaking
+                voice_changed = threading.Event()
+
+                def tell_peer_voice():
+                    """Tell the other robot when this one talks, so it doesn't take our voice for a
+                    person. Repeated while talking: a lost "stopped" message then only deafens it
+                    for config.PEER_TALKING_HOLD_S."""
+                    sent, sent_t = None, 0.0
+                    while state.alive:
+                        on, now = speaker.speaking(), time.monotonic()
+                        if on != sent or (on and now - sent_t >= config.PEER_TALKING_REPEAT_S):
+                            sent = on if link.tell({"type": "speaking", "on": on}) else None
+                            sent_t = now
+                        voice_changed.wait(0.25)
+                        voice_changed.clear()
+
+                prev_on_state = speaker.on_state
+                speaker.on_state = lambda active: (prev_on_state(active), voice_changed.set())
+                threading.Thread(target=tell_peer_voice, name="peer-voice", daemon=True).start()
 
             def listen_loop():
                 while state.alive:

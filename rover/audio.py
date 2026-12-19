@@ -273,3 +273,32 @@ def music_mode(timeout=4.0, log=print):
         except Exception as e:
             log(f"[audio] music mode switch failed: {e}")
         return False
+
+
+def set_mic_hardware(log=print):
+    """Fix the USB mic's own gain settings (ALSA mixer) at startup.
+
+    Its "Auto Gain Control" turns the gain up whenever the person stops talking, which pulls in
+    voices from across the room; and near full gain a close speaker clips (measured 2026-12-19:
+    18-41% of samples clipped at 27/28). Every capture card with a 'Mic' control is set."""
+    if config.MIC_HW_GAIN is None:
+        return
+    try:
+        out = _run("arecord", "-l")
+    except Exception:
+        return
+    for card in sorted(set(re.findall(r"^card (\d+):", out, re.M))):
+        controls = _run("amixer", "-c", card, "scontrols")
+        if "'Mic'" not in controls:
+            continue
+        done = []
+        if "'Auto Gain Control'" in controls:
+            subprocess.run(["amixer", "-c", card, "sset", "Auto Gain Control",
+                            "on" if config.MIC_HW_AGC else "off"], capture_output=True)
+            done.append(f"auto gain {'on' if config.MIC_HW_AGC else 'off'}")
+        r = subprocess.run(["amixer", "-c", card, "sset", "Mic", "capture", f"{config.MIC_HW_GAIN}%"],
+                           capture_output=True)
+        if r.returncode == 0:
+            done.append(f"gain {config.MIC_HW_GAIN}%")
+        if done:
+            log(f"[audio] mic (card {card}): " + ", ".join(done))
