@@ -268,6 +268,31 @@ ROBOT_DEBATE_WORDS = 20              # each debate turn is ONE sentence; the pro
 # Long turns made the debate drag and gave the speaker more chances to stutter: a sentence that
 # runs past this is cut at its last comma before the limit and ended there with a full stop.
 DEBATE_TURN_MAX_WORDS = 25
+# Topics the robot suggests when asked ("suggest a topic", "you choose", "anything", "any of these").
+# (topic as spoken, words that tie it to what was just said). It prefers topics that match the
+# request ("something about space") or the recent conversation, and doesn't repeat recent ones.
+DEBATE_TOPICS = [
+    ("social media is becoming a threat rather than a benefit", "social media instagram youtube tiktok phone internet online"),
+    ("human well-being matters more than digital entertainment", "health happy games screen phone entertainment mind"),
+    ("Mars missions cost billions that could solve problems on Earth", "space mars rocket nasa money planet poverty"),
+    ("protecting Earth should come before escaping to another planet", "space planet earth climate environment mars nature"),
+    ("AI will take away more jobs than it creates", "ai artificial intelligence jobs work robots future chatgpt"),
+    ("students should be allowed to use AI for homework", "ai chatgpt claude homework school students study"),
+    ("robots should never replace teachers", "robot robots teacher teachers school class ai"),
+    ("smartphones should be banned in schools", "phone phones mobile school students class"),
+    ("children under sixteen should not have social media", "social media kids children teenagers instagram"),
+    ("online classes are better than classroom learning", "online school class learning covid internet"),
+    ("homework does more harm than good", "homework school study students"),
+    ("exams should be replaced by projects", "exam exams test marks school projects"),
+    ("video games do more good than harm", "games gaming video play fun"),
+    ("influencers are bad role models for teenagers", "influencers youtube instagram social media fame"),
+    ("plastic should be completely banned", "plastic environment pollution ocean nature"),
+    ("electric cars will not save the planet", "cars electric climate environment pollution"),
+    ("junk food should be taxed like cigarettes", "food junk health eating sugar"),
+    ("everyone should learn to code", "coding code programming computer technology"),
+    ("zoos should be shut down", "animals zoo zoos nature"),
+    ("sports matter as much as studies", "sports games study school cricket football"),
+]
 
 # --- Per-robot overrides ------------------------------------------------------------------
 # rover/local_config.py (not shared between robots) can override anything above: name, pins,

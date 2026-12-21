@@ -253,7 +253,7 @@ RE_NEW_TOPIC = re.compile(
 # "the topic is fine": that's a yes, not a new topic called "fine"
 RE_TOPIC_OK = re.compile(r"^\W*(fine|good|great|nice|ok|okay|correct|right|perfect|interesting)\W*$", re.I)
 # "something else", "another topic", "change it": a different topic, not the topic itself
-RE_SOMETHING_ELSE = re.compile(r"\b(?:something|anything)\s+else\b|\b(?:another|a different|different|other|new)\s+"
+RE_SOMETHING_ELSE = re.compile(r"\b(?:something|anything)\s+(?:else|different|new|better)\b|\b(?:another|a different|different|other|new)\s+"
                                r"(?:one|topic|subject|thing)\b|\bchange\s+(?:it|that|the topic|topic)\b|"
                                r"\bnot\s+(?:this|that)(?:\s+(?:one|topic))?\b", re.I)
 # "I'm against it", "I am for it", "I'll take the negative": a side, which also means "yes, start"
@@ -306,9 +306,42 @@ TOPIC_JUNK = {"start", "begin", "a", "an", "the", "debate", "debating", "debates
               "wanna", "should", "shall", "new", "topic", "it", "this", "that", "some", "something",
               # "no, maybe something else", "about what?": no topic in there
               "what", "else", "maybe", "anything", "another", "different", "other", "one", "instead",
-              "actually", "rather", "think", "guess", "so", "but", "not", "is", "be"}
+              "actually", "rather", "think", "guess", "so", "but", "not", "is", "be",
+              # "I need something else", "give me another one", "can you try a new one": asking, not a topic
+              "need", "needs", "give", "get", "try", "prefer", "like", "would", "i'd", "i'll", "i'm", "please",
+              "choose", "pick", "tell", "suggest", "change", "better", "let", "go", "with", "really", "just"}
 MAX_TOPIC_WORDS = 20                 # longer = a ramble or background talk: ask for a few words
 TOPIC_JUNK |= {w.lower() for n in config.WAKE_WORDS + config.PEER_NAMES + [config.ROBOT_NAME] for w in n.split() if w}
+# the robot's own name misheard as a whole word ("Clara." became the topic)
+TOPIC_JUNK |= {"clara", "laura", "lara", "lyrics"} if config.ROBOT_NAME.lower() == "lyra" else set()
+
+# "suggest a topic", "you choose", "anything you like", "any of these", "I don't know": the robot picks
+# ("choose" alone isn't enough: "people should choose their school" is a topic)
+RE_SUGGEST = re.compile(
+    r"\b(suggest\w*|recommend\w*|ideas?|options?|examples?|surprise me|your (?:choice|pick|call)|up to you|"
+    r"you (?:can |could |should |will |)(?:choose|chose|pick|decide|select)|"
+    r"(?:choose|pick|select|find) (?:one|a topic|something|for me|for us|me)|any ?thing|whatever|any topic|"
+    r"any of (?:these|those|them)|one of (?:these|those|them)|(?:don'?t|do not|dunno) know|no idea|not sure|"
+    r"you like|(?:best|good|nice|interesting|fun) (?:topic|one|debate)|give me (?:a |some )?topics?)\b", re.I)
+# "suggest SOME topics", "what are the options": list a few instead of picking one
+RE_SUGGEST_MANY = re.compile(r"\b(topics|ideas|options|examples|some|few|list|choices)\b", re.I)
+# picking from the list the robot just gave: "the first one", "second", "the last one"
+# ("one" alone is not an ordinal: "the Mars one")
+RE_ORDINAL = re.compile(r"\b(first|1st|second|2nd|third|3rd|last|number (?:one|two|three))\b", re.I)
+_ORDINAL = {"first": 0, "1st": 0, "number one": 0, "second": 1, "2nd": 1, "number two": 1,
+            "third": 2, "3rd": 2, "number three": 2, "last": -1}
+_SUGGEST_STOP = TOPIC_JUNK | {"of", "in", "at", "more", "than", "could", "should", "will", "would", "are",
+                              "rather", "before", "like", "these", "those", "them", "topic", "topics"}
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z]+", (text or "").lower()) if w not in _SUGGEST_STOP and len(w) > 1}
+
+
+def topic_score(topic, words):
+    """How well a suggested topic matches some words (from the request or the recent chat)."""
+    text, keys = topic
+    return len(words & (_words(text) | set(keys.split())))
 
 
 def clean_topic(text):
@@ -558,6 +591,7 @@ class Agent:
         self._queued = ""                    # said while busy: answered as soon as the turn ends
         self._awake_until = 0.0
         self._setup = None                   # debate being set up: asking for / confirming the topic
+        self._recent_topics = collections.deque(maxlen=8)   # debated or suggested lately: don't repeat them
         self._confirm_off = 0.0              # asked "shall I shut down?" at this time
         self.on_shutdown = None              # set by main.py: closes the whole app
         self.brain = None                    # set by main.py: llm.Brain (which model is running)
@@ -1014,7 +1048,7 @@ class Agent:
                     return
             side = "against" if RE_SIDE_AGAINST.search(text) else "for"
             self._route("robot debate")
-            self._begin_setup("robot", extract_topic(text), side)
+            self._begin_setup("robot", extract_topic(text), side, text=text)
             return
 
         # "are you connected to Nova?": actually test the link instead of letting the LLM guess
@@ -1031,7 +1065,7 @@ class Agent:
             return
         if st.mode == "normal" and RE_DEBATE_ON.search(text) and not RE_DEBATE_OFF.search(text):
             self._route("debate")
-            self._begin_setup("person", extract_topic(text))
+            self._begin_setup("person", extract_topic(text), text=text)
             return
         cmds = commands.parse(text)
         if cmds:
@@ -1066,16 +1100,76 @@ class Agent:
         if self._setup is not None:
             self._setup["asked"] = time.monotonic()
 
-    def _begin_setup(self, kind, topic="", side="for"):
+    def _begin_setup(self, kind, topic="", side="for", text=""):
         """kind: 'robot' (vs the other robot) or 'person' (vs the user). Never starts a debate
-        directly: the topic is always confirmed first, so noise can't become the topic."""
-        self._setup = {"kind": kind, "side": side, "topic": "", "tries": 0, "asked": time.monotonic()}
+        directly: the topic is always confirmed first, so noise can't become the topic.
+        text: what the user said ("debate me, but you choose the topic" -> suggest one)."""
+        self._setup = {"kind": kind, "side": side, "topic": "", "tries": 0, "asked": time.monotonic(),
+                       "options": [], "open": False}
         topic = clean_topic(topic)
-        if valid_topic(topic):
+        if text and RE_SUGGEST.search(clean_topic(text)):
+            self._suggest(clean_topic(text))
+        elif valid_topic(topic):
             self._offer_topic(topic)
         else:
             self._ask_topic()
         return "ok: asked the user to confirm the debate topic. Say nothing more."
+
+    # ---- suggesting topics: pick ones that fit the request and the recent chat --------
+    def _recent_words(self, turns=8):
+        """Words from what the user said lately (their messages, without the [time; sensors] notes)."""
+        said = [m["content"].split("\n[")[0] for m in self.history[-2 * turns:]
+                if m.get("role") == "user" and isinstance(m.get("content"), str)]
+        return _words(" ".join(said))
+
+    def _pick_topics(self, request, n=1):
+        """The n best topics: matching the request ("something about space") counts most, then the
+        recent conversation; never one debated or suggested lately; ties broken at random."""
+        req, recent = _words(request), self._recent_words()
+        used = {t.lower() for t in self._recent_topics} | {t.lower() for t in self._setup.get("options", [])}
+        pool = [t for t in config.DEBATE_TOPICS if t[0].lower() not in used] or list(config.DEBATE_TOPICS)
+        random.shuffle(pool)
+        pool.sort(key=lambda t: -(10 * topic_score(t, req) + topic_score(t, recent)))
+        if n > 1 and not req:     # a list: the best fit for the chat, then different kinds of topics
+            rest = [t for t in pool[1:] if not set(t[1].split()) & set(pool[0][1].split())] or pool[1:]
+            pool = pool[:1] + rest
+        return [t[0] for t in pool[:n]]
+
+    def _suggest(self, request):
+        """'Suggest some topics' -> three to choose from; 'you choose' / 'anything' -> one to confirm.
+        Either way the user can still just say their own topic."""
+        s = self._setup
+        s["tries"] = 0
+        many = bool(RE_SUGGEST_MANY.search(request)) and not re.search(r"\bany of|\bone of", request, re.I)
+        picks = self._pick_topics(request, 3 if many else 1)
+        self._recent_topics.extend(picks)
+        self.log(f"[debate setup] suggesting: {picks}")
+        if many:
+            s["topic"], s["options"], s["open"] = "", picks, True
+            self._setup_say(f"How about {picks[0]}, or {picks[1]}, or {picks[2]}?")
+        else:
+            s["options"], s["open"] = [], True
+            self._ask_confirm(picks[0])
+
+    def _choose_option(self, text):
+        """The answer picks one of the listed topics: 'the second one', 'the Mars one', 'yes', 'any'."""
+        opts = self._setup.get("options") or []
+        if not opts:
+            return ""
+        m = RE_ORDINAL.search(text)
+        if m:
+            return opts[min(_ORDINAL[m.group(1).lower()], len(opts) - 1)]
+        w = _words(text)
+        scored = sorted(opts, key=lambda o: -len(w & _words(o)))
+        if w & _words(scored[0]):
+            return scored[0]
+        if re.search(r"\bone\b", text, re.I):      # "the Mars one" when Mars wasn't listed
+            best = max(config.DEBATE_TOPICS, key=lambda t: topic_score(t, w))
+            if topic_score(best, w):
+                return best[0]
+        if RE_YES.match(text) or RE_SUGGEST.search(text):     # "sure", "any of these", "you choose"
+            return random.choice(opts)
+        return ""
 
     def _ask_topic(self, again=False):
         s = self._setup
@@ -1105,7 +1199,7 @@ class Agent:
         elif s["kind"] == "robot":
             self._setup_say(f"{config.PEER_NAME} and I debate {topic}, shall I start?")
         else:
-            self._setup_say(f"The topic is {topic}, shall we start?")
+            self._setup_say(f"{'How about' if s.get('open') else 'The topic is'} {topic}, shall we start?")
 
     def _give_up_setup(self, msg="Okay, no debate then."):
         self._setup = None
@@ -1117,6 +1211,16 @@ class Agent:
         or the text to answer as a normal message (the user changed their mind / asked something else)."""
         s = self._setup
         t = clean_topic(text)
+        # "No." to a topic I suggested: suggest another one (not "no debate")
+        if s.get("open") and s["topic"] and re.match(r"^\W*(no|nope|nah)\W*$", t, re.I):
+            self._offer_other()
+            return None
+        # picking from the topics just listed ("the second one", "Mars", "any of these")
+        pick = "" if s["topic"] else self._choose_option(t)
+        if pick:
+            s["options"], s["open"] = [], False
+            self._ask_confirm(pick)
+            return None
         # "I don't want to debate", "cancel", "never mind", "I just want to talk to you"
         if RE_NO_DEBATE.search(t) or RE_CANCEL.search(t) or RE_JUST_CHAT.search(t):
             rest = drop_no_debate(t)
@@ -1128,8 +1232,14 @@ class Agent:
             return None
         # "The topic is X" / "The debate is about X": a new topic, even mid-confirmation
         new = extract_new_topic(t)
+        if RE_SUGGEST.search(new):
+            new = ""
         if valid_topic(new) and new.lower() != s["topic"].lower() and not RE_TOPIC_OK.match(new):
             self._offer_topic(new)
+            return None
+        # "suggest a topic", "you choose", "anything you like", "something about space"
+        if RE_SUGGEST.search(t) and not (s["topic"] and RE_YES.match(t)):
+            self._suggest(t)
             return None
         if s["topic"] and (RE_YES.match(t) or RE_USER_SIDE.search(t)):   # confirmed ("I'm against it" too)
             self._setup = None
@@ -1143,8 +1253,7 @@ class Agent:
             if valid_topic(rest):
                 self._offer_topic(rest)
             else:
-                s["topic"] = ""
-                self._setup_say("Okay, what topic instead, or say cancel?")
+                self._offer_other()
             return None
         if not_a_topic(t):                        # "who are you?": not a topic, just talk
             self._setup = None
@@ -1166,9 +1275,15 @@ class Agent:
             if valid_topic(rest):
                 self._offer_topic(rest)
             else:
-                s["topic"] = ""
-                self._setup_say("Okay, what topic instead, or say cancel?")
+                self._offer_other()
             return None
+        # after a suggestion the user may just say their own topic instead
+        if s.get("open"):
+            topic = clean_topic(extract_topic(t) or t)
+            if valid_topic(topic) and not RE_TOPIC_OK.match(topic):
+                s["open"] = False
+                self._offer_topic(topic)
+                return None
         s["tries"] += 1                           # unclear answer (or background noise)
         if s["tries"] >= SETUP_MAX_TRIES:
             self._give_up_setup("Let's skip the debate for now.")
@@ -1176,7 +1291,18 @@ class Agent:
             self._ask_confirm(s["topic"], again=True)
         return None
 
+    def _offer_other(self):
+        """'No' / 'something else' without a new topic: suggest a different one right away,
+        and still take their own topic if they say one."""
+        s = self._setup
+        topic = self._pick_topics("", 1)[0]
+        self._recent_topics.append(topic)
+        s["topic"], s["options"], s["open"] = topic, [], True
+        self.log(f"[debate setup] suggesting: {[topic]}")
+        self._setup_say(f"Okay, say your own topic, or how about {topic}?")
+
     def _start_debate(self, s):
+        self._recent_topics.append(s["topic"])
         self.log(f"[debate setup] confirmed: {s['kind']} debate on '{s['topic']}'")
         if s["kind"] == "robot":
             self.start_robot_debate(s["topic"], s["side"])
