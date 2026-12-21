@@ -268,6 +268,15 @@ ROBOT_DEBATE_WORDS = 20              # each debate turn is ONE sentence; the pro
 # Long turns made the debate drag and gave the speaker more chances to stutter: a sentence that
 # runs past this is cut at its last comma before the limit and ended there with a full stop.
 DEBATE_TURN_MAX_WORDS = 25
+# Debate with a person: how long it lasts. Both debates on 2026-12-21 ran 20+ turns, went in
+# circles after about 10 and never ended on their own. So the robot argues for DEBATE_MAX_TURNS of
+# the person's turns, starts heading for common ground DEBATE_WRAP_TURNS before the end, then gives a
+# one-sentence closing and goes back to normal chat. After DEBATE_MIN_TURNS, "nice debating", "fair
+# enough", "let's agree to disagree" etc. also end it.
+DEBATE_MAX_TURNS = 10
+DEBATE_WRAP_TURNS = 2
+DEBATE_MIN_TURNS = 4
+DEBATE_HISTORY_TURNS = 14            # keep the WHOLE debate in context (8 made it forget what was said)
 # Topics the robot suggests when asked ("suggest a topic", "you choose", "anything", "any of these").
 # (topic as spoken, words that tie it to what was just said). It prefers topics that match the
 # request ("something about space") or the recent conversation, and doesn't repeat recent ones.

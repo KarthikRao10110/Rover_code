@@ -39,6 +39,7 @@ class State:
         self.user_text = ""
         self.reply_text = ""
         self.debate_topic = ""
+        self.debate_turns = 0         # the person's turns in the current debate
         self.robot_side = ""
         self.info = "loading models..."
         self.hint = ""                # small hint at the bottom of the face (e.g. the wake word)
@@ -110,9 +111,13 @@ DEBATE_PROMPT = BASE_RULES + """
 DEBATE mode with a person; the topic is in the note. Be a sharp, confident, respectful debater.
 - ALWAYS argue the OPPOSITE of the user's position, even if they're right. Never switch sides unless asked. State your side only in your first turn.
 - {counter} You may concede a small point, then turn it back.
+- Keep ONE consistent position for the whole debate; never argue the user's side by mistake.
+- Only answer what the user really said: never say they claimed or switched to something they didn't. If they move toward a middle ground, say so fairly.
 - Never invent statistics, studies, dates, quotes or named people, schools or places. Use reasoning, everyday examples and widely known facts.
-- Point out logical fallacies politely.
-- {len_debate} Say it like face to face: "Okay, but...", "Sure, except...".
+- Point out logical fallacies politely. Don't apologise for a mistake you didn't make.
+- If a sentence looks cut off or garbled, ask them to repeat it instead of guessing.
+- {len_debate} Say it like face to face, and start each turn differently: never "Okay, but" or "Sure, except" twice in a debate.
+- The note says which turn this is: when it says to wrap up, look for common ground and stop asking questions.
 - If the user ends the debate, give a short one-sentence closing summary."""
 
 ROBOT_DEBATE_PROMPT = BASE_RULES + """
@@ -201,6 +206,12 @@ RE_FILLER_SENT = re.compile(
 RE_DEBATE_OFF = re.compile(
     r"\b((end|stop|finish|quit|exit|leave|close) (the |this |your )?(debate|debating|argument)|"
     r"debate (is )?over|normal mode|back to normal|enough debating|you win|i give up)\b", re.I)
+# near the end of a debate with a person, these also end it (they mean "we're done")
+RE_DEBATE_SOFT_OFF = re.compile(
+    r"\b(?:(?:nice|good|great|fun|enjoyed) (?:debat\w*|talking|arguing|discussion)|"
+    r"thanks? (?:you )?for (?:the|this) (?:debate|discussion)|agree to disagree|"
+    r"let'?s (?:stop|end|leave it|wrap)|fair enough|you(?:'re| are) right|i agree with you|"
+    r"we(?:'re| are) done|that'?s enough)\b", re.I)
 # while two robots debate, only a clear "stop the debate" ends it (the other robot might say "you win")
 RE_ROBOT_DEBATE_OFF = re.compile(r"\b(end|stop|finish|cancel|quit) (the |this |your |our )?debate\b|"
                                  r"\bback to normal\b|\bnormal mode\b", re.I)
@@ -267,6 +278,10 @@ RE_PAIR = re.compile(r"\b(pair|pear|peer|paired|bear|robots?)\s+debat\w*\b|\bdeb
 # --- confirming the debate topic before starting (background noise used to become the topic)
 SETUP_TIMEOUT_S = 60                 # no answer for this long (after I stop talking) -> forget it
 SETUP_MAX_TRIES = 3                  # unclear answers before giving up
+RECENT_QUESTION_S = 120             # "let's debate" right after a question offers that question as the topic
+RE_DEBATABLE = re.compile(r"^(should|is|are|was|were|do|does|did|can|could|will|would|has|have)\b.+\b"
+                          r"(should|better|worse|good|bad|banned|ban|allowed|right|wrong|worth|replace|than|more|less|harmful|helpful)\b", re.I)
+RE_TOPIC_IS = re.compile(r"^\W*(?:\w+,\s*)?(?:so,?\s*)?(?:the |our |my )?(?:debate )?topic (?:is|will be|should be)\b:?\s*", re.I)
 RE_YES = re.compile(r"^\W*(yes|yeah|yea|yep|yup|ya|sure|correct|right|that's right|exactly|ok|okay|"
                     r"go|go ahead|start|start it|do it|let's go|lets go|let's do it|absolutely|"
                     r"of course|confirm|confirmed|perfect|sounds good)\b", re.I)
@@ -903,15 +918,18 @@ class Agent:
         self.speaker._said = []           # don't show the old reply under the new one
         self._awake_until = time.monotonic() + config.WAKE_WINDOW_S
 
-    def interrupt(self, reason=""):
-        """Stop motors, speech, the current LLM response, and any robot debate."""
+    def interrupt(self, reason="", keep_setup=False):
+        """Stop motors, speech, the current LLM response, and any robot debate.
+        keep_setup: only cutting in to answer (phone talk button): keep a half-set-up debate, so
+        "yes" right after still confirms it (2026-12-21 the button wiped it and "yes" went to chat)."""
         self.log(f"[interrupt] {reason}")
         if self.rover:
             self.rover.stop()
         self._interrupt.set()
         self.llm.cancel()
         self.speaker.cancel()
-        self._setup = None                  # "stop" also drops a half-set-up debate
+        if not keep_setup:
+            self._setup = None              # "stop" also drops a half-set-up debate
         with self._pending_lock:
             self._queued = ""
         if self.robot_debate.active:
@@ -1063,9 +1081,29 @@ class Agent:
             self._respond(text, closing=True)
             self.set_mode("normal")
             return
+        if st.mode == "debate":
+            st.debate_turns += 1
+            soft = (st.debate_turns >= config.DEBATE_MIN_TURNS and not re.search(r"\bbut\b", text, re.I)
+                    and RE_DEBATE_SOFT_OFF.search(text))
+            if soft or st.debate_turns >= config.DEBATE_MAX_TURNS:
+                self.log(f"[debate] closing after {st.debate_turns} turns"
+                         + (f' (heard "{soft.group(0)}")' if soft else " (turn limit)"))
+                self._route("LLM (debate closing)")
+                self._respond(text, closing=True)
+                if self._interrupt.is_set():
+                    return
+                self.set_mode("normal")
+                self._awake_until = time.monotonic() + config.WAKE_WINDOW_S
+                return
         if st.mode == "normal" and RE_DEBATE_ON.search(text) and not RE_DEBATE_OFF.search(text):
             self._route("debate")
             self._begin_setup("person", extract_topic(text), text=text)
+            return
+        # "The topic is should humans go to Mars" without the word debate (e.g. after the setup was lost)
+        m = RE_TOPIC_IS.match(text) if st.mode == "normal" else None
+        if m and valid_topic(clean_topic(text[m.end():])):
+            self._route("debate (topic given)")
+            self._begin_setup("person", text[m.end():], text=text)
             return
         cmds = commands.parse(text)
         if cmds:
@@ -1107,12 +1145,30 @@ class Agent:
         self._setup = {"kind": kind, "side": side, "topic": "", "tries": 0, "asked": time.monotonic(),
                        "options": [], "open": False}
         topic = clean_topic(topic)
+        recent = "" if (topic or kind != "person") else self._recent_question()
         if text and RE_SUGGEST.search(clean_topic(text)):
             self._suggest(clean_topic(text))
         elif valid_topic(topic):
             self._offer_topic(topic)
+        elif recent:          # "Should social media be banned in schools?" ... "Let's debate." -> that one
+            self.log(f"[debate setup] offering the question just asked: {recent!r}")
+            self._setup["topic"] = recent
+            self._setup_say(f"How about what you just asked, {recent}, shall we start?")
         else:
             self._ask_topic()
+
+    def _recent_question(self):
+        """The user's last message, if it was a debatable question ("should...", "is X better...")
+        answered in the last RECENT_QUESTION_S seconds; else ''."""
+        h = self.history
+        if len(h) < 2 or h[-1]["role"] != "assistant" or h[-2]["role"] != "user":
+            return ""
+        if time.monotonic() - self.speaker.last_spoke > RECENT_QUESTION_S:
+            return ""
+        q = clean_topic(str(h[-2]["content"]).split("\n[")[0])
+        if not RE_DEBATABLE.match(q) or len(q.split()) > MAX_TOPIC_WORDS or not valid_topic(q):
+            return ""
+        return q
         return "ok: asked the user to confirm the debate topic. Say nothing more."
 
     # ---- suggesting topics: pick ones that fit the request and the recent chat --------
@@ -1439,6 +1495,10 @@ class Agent:
         if st.mode == "debate":
             note += f"; debate topic: {st.debate_topic or 'not set, ask the user'}"
             note += "; your side: the OPPOSITE of what the user argues"
+            left = config.DEBATE_MAX_TURNS - st.debate_turns
+            note += f"; turn {st.debate_turns} of {config.DEBATE_MAX_TURNS}"
+            if 0 < left <= config.DEBATE_WRAP_TURNS:
+                note += "; WRAP UP: look for common ground, no questions"
         elif self.sensors and (RE_ACTION.search(text) or RE_SURROUNDINGS.search(text)):
             # only when it's about moving or surroundings: on plain chat ("hello") a 4B model
             # latched onto the distances and answered about obstacles instead of the user
@@ -1449,7 +1509,8 @@ class Agent:
         st = self.state
         content = f"{text}\n[{self._note(text)}]"
         if closing:
-            content += "\n(The user wants to end the debate. Give a short one-sentence closing summary.)"
+            content += ("\n(This is the LAST turn of the debate. In ONE sentence, answer briefly, then name the "
+                        "common ground and thank them; ask no question.)")
         self.history.append({"role": "user", "content": content})
         self._trim_history()
         convo = list(self.history)
@@ -1639,6 +1700,8 @@ class Agent:
         half at once (re-read once every few turns instead of every turn), then prefill it.
         Since that re-read happens anyway, the kept older turns are also slimmed down then."""
         keep = config.CLAUDE_HISTORY_TURNS if self.cloud else config.HISTORY_TURNS
+        if self.state.mode == "debate":    # forgetting mid-debate made it misquote and switch sides
+            keep = max(keep, config.DEBATE_HISTORY_TURNS if self.cloud else keep)
         starts = [i for i, h in enumerate(self.history) if h["role"] == "user"]
         if end_of_turn and len(starts) >= keep:
             self.history = self.history[starts[-max(1, keep // 2)]:]
@@ -1654,6 +1717,8 @@ class Agent:
         st = self.state
         st.debate_topic = (topic or st.debate_topic or "").strip() if mode == "debate" else ""
         st.robot_side = ""
+        if st.mode != mode:
+            st.debate_turns = 0
         if st.mode != mode:
             self.log(f"[mode] {st.mode} -> {mode}" + (f" (topic: {st.debate_topic})" if mode == "debate" else ""))
             # fresh context per mode: shorter prompts = faster replies; keep a pending user message

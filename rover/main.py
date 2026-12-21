@@ -120,7 +120,7 @@ def main():
 
                 def on_phone_press():       # hold-to-talk while the robot talks/thinks: cut in
                     if state.ear in ("speaking", "busy") and "agent" in parts:
-                        parts["agent"].interrupt("phone talk button")
+                        parts["agent"].interrupt("phone talk button", keep_setup=True)
                 phone.on_press = on_phone_press
                 listener.wrap_chunks = phone.wrap
                 parts["phone"] = phone.start()
