@@ -197,6 +197,8 @@ class Listener:
         self.partials_enabled = lambda: True   # e.g. off while the LLM is busy (CPU)
         self.max_phrase_s = lambda: None       # skip (don't transcribe) phrases longer than this
         self.hold = lambda: False              # True = ignore the mic for now (robot is thinking)
+        self.wrap_chunks = None                # e.g. PhoneMic.wrap: swaps in another source's audio
+        self._gate_reset = False
         # While muted/held, still listen for "<name>, stop": every stop_every seconds the last
         # stop_window seconds are transcribed and handed to on_stop_text (a StopOnlyText).
         self.stop_only = lambda: False
@@ -243,6 +245,8 @@ class Listener:
             self.cfg.mic_target() if callable(self.cfg.mic_target) else self.cfg.mic_target,
             self.cfg.silent_timeout,
             paused=lambda: self.muted and self.close_when_muted)
+        if self.wrap_chunks:
+            chunks = self.wrap_chunks(chunks)
         self._phrase_gen = 0
         preroll, live, in_speech, since_partial = [], [], False, 0.0
         ring = np.zeros(RING_S * RATE, dtype=np.float32)   # circular buffer of fed audio
@@ -270,6 +274,9 @@ class Listener:
                 held = []                       # (recording was closed: nothing to carry over)
                 continue
             self.last_audio = time.monotonic()
+            if self._gate_reset:                # mic changed (phone <-> USB): its loudness differs
+                self._gate_reset = False
+                ref_db, phrase_peak, quiet_s = -120.0, -120.0, 0.0
             if self.muted or self.hold():       # not listening now: no VAD, no transcription (CPU)
                 if self.stop_only():            # ...except a check for "<name>, stop" now and then
                     stop_buf = (stop_buf + [chunk])[-max(1, int(self.stop_window / dt)):]
@@ -393,6 +400,10 @@ class Listener:
                         pass
         except Exception as e:
             print(f"[stt] could not save phrase: {e}")
+
+    def reset_gate(self):
+        """Forget how loud the last speaker was (call when the mic changes)."""
+        self._gate_reset = True
 
     @property
     def mic_open(self):

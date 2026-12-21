@@ -197,8 +197,10 @@ def ascii_text(t):
 
 class FaceRL:
     def __init__(self, state, on_interrupt, on_quit, fullscreen=True, size=(800, 480), on_brain=None,
-                 on_stop_debate=None, on_reset=None):
+                 on_stop_debate=None, on_reset=None, on_mic=None):
         self.state = state
+        self.on_mic = on_mic              # MIC button / M key: phone mic <-> USB mic
+        self.mic_rect = None
         self.on_reset = on_reset          # hidden RESET button, top left: clear the conversation
         self.reset_rect = None
         self.on_stop_debate = on_stop_debate   # STOP DEBATE button / D key: back to normal chat
@@ -269,6 +271,8 @@ class FaceRL:
                 self.fullscreen = not self.fullscreen
             if rl.is_key_pressed(rl.KeyboardKey.KEY_B) and self.on_brain:
                 self.on_brain()
+            if rl.is_key_pressed(rl.KeyboardKey.KEY_M) and self.on_mic:
+                self.on_mic()
             if rl.is_key_pressed(rl.KeyboardKey.KEY_D) and self.on_stop_debate and self.state.mode == "debate":
                 self.on_stop_debate()
             if rl.is_mouse_button_pressed(rl.MouseButton.MOUSE_BUTTON_LEFT):
@@ -279,6 +283,9 @@ class FaceRL:
                     self.on_stop_debate()  # tap STOP DEBATE (works in a window too)
                 elif r and self.on_brain and rl.check_collision_point_rec(rl.get_mouse_position(), r):
                     self.on_brain()      # tap the BRAIN button (works in a window too)
+                elif self.mic_rect and self.on_mic and rl.check_collision_point_rec(rl.get_mouse_position(),
+                                                                                    self.mic_rect):
+                    self.on_mic()        # tap the MIC button: phone <-> USB
                 elif self.fullscreen:
                     self.on_interrupt()  # tap anywhere else on the screen
             dt = min(rl.get_frame_time(), 0.1)
@@ -718,6 +725,25 @@ class FaceRL:
         """Top-left corner where the RESET button appears when the mouse is over it."""
         return rl.Rectangle(0, 0, 22 * u, 11 * u)
 
+    def _draw_mic_button(self, W, H, u):
+        """MIC button, bottom right above the mic line: Phone <-> USB. Drawn only on hover."""
+        pref = getattr(self.state, "mic_pref", "")
+        if not (pref and self.on_mic):
+            self.mic_rect = None
+            return
+        label = ("MIC: PHONE" if pref == "phone" else "MIC: USB") + "  >"
+        size = 2.8 * u
+        m = rl.measure_text_ex(self.font_b, label, size, 0)
+        pad, h = 1.8 * u, m.y + 1.6 * u
+        r = rl.Rectangle(W - m.x - 2 * pad - 2 * u, H - 6 * u - h, m.x + 2 * pad, h)
+        # generous touch target that stops just above the "MIC: listening" line
+        self.mic_rect = rl.Rectangle(r.x - 2 * u, r.y - 2 * u, W - r.x + 2 * u, r.height + 3 * u)
+        if not rl.check_collision_point_rec(rl.get_mouse_position(), self.mic_rect):
+            return
+        rl.draw_rectangle_rounded(r, 1.0, 12, col(self.color, 40))
+        rl.draw_rectangle_rounded_lines_ex(r, 1.0, 12, max(1.0, 0.25 * u), col(self.color, 180))
+        rl.draw_text_ex(self.font_b, label, rl.Vector2(r.x + pad, r.y + 0.8 * u), size, 0, col(WHITE, 220))
+
     def _over_reset(self):
         return bool(self.reset_rect) and rl.check_collision_point_rec(rl.get_mouse_position(), self.reset_rect)
 
@@ -767,11 +793,15 @@ class FaceRL:
             r = rl.Rectangle(W - m.x - 2 * pad - 1.6 * u, 1.6 * u, m.x + 2 * pad, m.y + 1.6 * u)
             # a generous touch target (fingers are bigger than the button)
             self.brain_rect = rl.Rectangle(r.x - 2 * u, 0, W - r.x + 2 * u, r.y + r.height + 2 * u)
-            rl.draw_rectangle_rounded(r, 1.0, 12, col(self.color, 70 if switching else 40))
-            rl.draw_rectangle_rounded_lines_ex(r, 1.0, 12, max(1.0, 0.25 * u), col(self.color, 180))
-            rl.draw_text_ex(self.font_b, label, rl.Vector2(r.x + pad, r.y + 0.8 * u), size, 0, col(WHITE, 220))
+            # hidden until the mouse hovers there (still shown while a switch is in progress)
+            if switching or rl.check_collision_point_rec(rl.get_mouse_position(), self.brain_rect):
+                rl.draw_rectangle_rounded(r, 1.0, 12, col(self.color, 70 if switching else 40))
+                rl.draw_rectangle_rounded_lines_ex(r, 1.0, 12, max(1.0, 0.25 * u), col(self.color, 180))
+                rl.draw_text_ex(self.font_b, label, rl.Vector2(r.x + pad, r.y + 0.8 * u), size, 0,
+                                col(WHITE, 220))
         else:
             self.brain_rect = None
+        self._draw_mic_button(W, H, u)
         tags = []
         if st.moving:
             tags.append("MOVING")

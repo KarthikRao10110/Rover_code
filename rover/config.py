@@ -214,6 +214,18 @@ MIC_SOURCE = None
 # True = the speaker's mic may be used (then it switches to call mode to listen).
 BT_SPEAKER_MIC = False
 BT_MUSIC_WHILE_SPEAKING = True       # speak in music mode (A2DP: louder, clearer); the mic is closed while talking
+# Phone as the mic, over Wi-Fi (rover/phone_mic.py). True: the robot serves a page at
+# https://<robot-ip>:PHONE_MIC_PORT; open it on a phone on the same Wi-Fi and tap Talk.
+# The MIC button on the face (bottom right, shows on hover; or the M key) switches Phone <-> USB.
+# On Phone the phone's mic is used while it sends audio, and the USB mic otherwise (it keeps running
+# as the fallback). On USB the phone is ignored. MIC_DEFAULT is what every start begins with:
+# USB here; Lyra's local_config.py sets "phone".
+PHONE_MIC = True
+MIC_DEFAULT = "usb"                  # "phone" or "usb"
+PHONE_MIC_PORT = 8443
+PHONE_MIC_IDLE_S = 4.0               # nothing from the phone for this long -> back to the USB mic. Was 1 s:
+                                     # phone Wi-Fi naps (power saving) for over a second at times, and the
+                                     # robot flipped phone <-> USB every few seconds, losing the words in between
 MIC_SILENT_TIMEOUT_S = 3.0           # no audio data at all for this long -> mic is gone
 # USB mic hardware settings, applied at startup. Its Auto Gain Control boosted the gain whenever
 # the speaker paused, so voices across the room got in; near full gain a close voice clipped.

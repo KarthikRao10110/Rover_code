@@ -8,3 +8,5 @@ __pycache__/
 .claude/
 # each robot has its own settings (see rover/local_config.example.py)
 rover/local_config.py
+# phone mic page certificate (made per robot)
+certs/

@@ -107,6 +107,24 @@ def main():
             log(f"[audio] mic: {desc or 'none found'} ({name or '-'})"
                 + ("" if mic_target() else " = system default"))
             state.mic_name = desc or name
+            usb_mic_name = [state.mic_name]
+
+            if config.PHONE_MIC:            # phone page over Wi-Fi; the USB mic stays the fallback
+                from .phone_mic import PhoneMic
+                phone = PhoneMic(log=log, state=state)
+
+                def on_mic_switch(source):
+                    listener.reset_gate()   # phone and USB mic are not equally loud
+                    state.mic_name = "phone" if source == "phone" else usb_mic_name[0]
+                phone.on_switch = on_mic_switch
+
+                def on_phone_press():       # hold-to-talk while the robot talks/thinks: cut in
+                    if state.ear in ("speaking", "busy") and "agent" in parts:
+                        parts["agent"].interrupt("phone talk button")
+                phone.on_press = on_phone_press
+                listener.wrap_chunks = phone.wrap
+                parts["phone"] = phone.start()
+                state.mic_pref = "phone" if phone.prefer_phone else "usb"
 
             sensors = None
             if not args.no_sensors:
@@ -176,7 +194,10 @@ def main():
                 state.heard_live, state.heard_live_t = t, time.monotonic()
                 agent.user_started_talking()     # cloud: have the API connection open by the time you stop
             listener.on_partial = on_partial
-            listener.on_dropped = lambda why: state.log_heard("", why, "drop")
+            def on_dropped(why):
+                state.log_heard("", why, "drop")
+                log(f"[mic] phrase skipped: {why}")   # in the log too, to see why speech was missed
+            listener.on_dropped = on_dropped
             listener.partials_enabled = lambda: not agent.busy() and not agent.robot_debate.active
             # Listen only when the robot is done: from the moment it starts thinking until its
             # reply ends, the mic is ignored (no speech detection, no transcription), so all the
@@ -280,7 +301,9 @@ def main():
                             state.info = ""
                             from .audio import current_mic
                             name, desc = current_mic()
-                            state.mic_name = desc or name
+                            usb_mic_name[0] = desc or name
+                            if state.mic_name != "phone":
+                                state.mic_name = usb_mic_name[0]
                         else:
                             time.sleep(3)
 
@@ -334,6 +357,11 @@ def main():
             state.moving = bool(ro and ro.busy())
             time.sleep(1 / 30)
 
+    def switch_mic():                        # MIC button on the face / M key: Phone <-> USB
+        phone = parts.get("phone")
+        if phone:
+            state.mic_pref = phone.toggle()
+
     threading.Thread(target=boot, name="boot", daemon=True).start()
     threading.Thread(target=status_loop, name="status", daemon=True).start()
 
@@ -347,7 +375,8 @@ def main():
                 try:
                     from .face_rl import FaceRL
                     face = FaceRL(state, on_interrupt=interrupt, on_quit=shutdown, fullscreen=not args.windowed,
-                                  on_brain=switch_brain, on_stop_debate=stop_debate, on_reset=reset_chat)
+                                  on_brain=switch_brain, on_stop_debate=stop_debate, on_reset=reset_chat,
+                                  on_mic=switch_mic)
                 except Exception as e:
                     log(f"[face] raylib face failed ({e}); using the simple face")
             if face is None:

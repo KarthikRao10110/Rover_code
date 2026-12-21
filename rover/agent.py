@@ -57,6 +57,8 @@ class State:
         self.heard_live = ""          # live transcript of the phrase being spoken right now
         self.heard_live_t = 0.0
         self.mic_name = ""            # the mic being recorded from (the system default unless set)
+        self.mic_pref = ""            # MIC button: "phone" or "usb" ("" = no phone mic on this robot)
+        self.chat_epoch = 0           # +1 on every fresh start (RESET CHAT): the phone page clears
         self.alive = True
 
     def log_heard(self, text, tag, kind="info"):
@@ -71,7 +73,8 @@ class State:
             last["n"] += 1
             last["t"] = time.monotonic()
             return last
-        row = dict(t=time.monotonic(), text=text, tag=tag, kind=kind, n=1)
+        self._row_id = getattr(self, "_row_id", 0) + 1     # lets the phone page tell rows apart
+        row = dict(t=time.monotonic(), text=text, tag=tag, kind=kind, n=1, id=self._row_id)
         self.heard.append(row)
         return row
 
@@ -857,6 +860,9 @@ class Agent:
         st = self.state
         st.user_text = st.reply_text = ""
         st.debate_topic = ""
+        st.heard.clear()                  # what was heard before belongs to the old conversation
+        st.heard_live = ""
+        st.chat_epoch += 1                # tells the phone page to clear its chat view too
         self._update_hint()
         self.speaker.new_turn()
         self.speaker.say("Okay, fresh start!")

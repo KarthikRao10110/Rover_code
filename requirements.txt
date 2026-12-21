@@ -6,4 +6,5 @@ onnxruntime==1.31.1
 raylib==6.2.0.0
 soundfile==0.14.0
 anthropic==2.22.0                 # cloud brain (Claude API)
+aiohttp==3.14.5                   # phone mic page (PHONE_MIC)
 # from apt (system packages): python3-lgpio python3-gpiozero python3-evdev python3-numpy python3-requests python3-pygame
