@@ -31,6 +31,13 @@ PAD_S = 0.3         # silence put around a phrase that starts mid-word (no quiet
 MODELS = "models"
 
 
+class StopOnlyText(str):
+    """Last few seconds heard while the robot talks or thinks. The agent acts on it only if it is
+    "<name>, stop" (the robot's own name is required, so its own voice or the other robot can't stop it)."""
+    tail = True
+    stop_only = True
+
+
 class TailText(str):
     """Transcript of only the last few seconds of a phrase that was too long to transcribe while
     busy. The agent uses it only to catch "Lyra, stop" said at the end."""
@@ -190,6 +197,14 @@ class Listener:
         self.partials_enabled = lambda: True   # e.g. off while the LLM is busy (CPU)
         self.max_phrase_s = lambda: None       # skip (don't transcribe) phrases longer than this
         self.hold = lambda: False              # True = ignore the mic for now (robot is thinking)
+        # While muted/held, still listen for "<name>, stop": every stop_every seconds the last
+        # stop_window seconds are transcribed and handed to on_stop_text (a StopOnlyText).
+        self.stop_only = lambda: False
+        self.on_stop_text = None
+        self.stop_every, self.stop_window = 0.8, 2.5
+        self._stop_q = queue.Queue(maxsize=1)
+        self._stop_quiet_until = 0.0
+        threading.Thread(target=self._stop_worker, name="stt-stop", daemon=True).start()
         self._asr_lock = threading.Lock()
         self._partial_q = queue.Queue(maxsize=1)
         threading.Thread(target=self._partial_worker, name="stt-partial", daemon=True).start()
@@ -211,6 +226,16 @@ class Listener:
             text = self.transcribe(samples)
             if gen == self._phrase_gen and self.on_partial and text:
                 self.on_partial(text)
+
+    def _stop_worker(self):
+        while True:
+            samples = self._stop_q.get()
+            if time.monotonic() < self._stop_quiet_until:
+                continue
+            text = self.transcribe(samples)
+            if text and self.on_stop_text and time.monotonic() >= self._stop_quiet_until:
+                if self.on_stop_text(StopOnlyText(text)):
+                    self._stop_quiet_until = time.monotonic() + 2.0   # acted: don't fire twice
 
     def utterances(self, chunks=None):
         """Yield one transcript per spoken phrase. `chunks` defaults to the live mic."""
@@ -235,6 +260,7 @@ class Listener:
         # MUTED_LEAD_S of it is kept and put in front of the ring when listening resumes, so a
         # phrase the VAD starts right away can include words said just before.
         held, held_n = [], int(MUTED_LEAD_S / dt)
+        stop_buf, stop_since = [], 0.0          # rolling audio for the "<name>, stop" watcher
         vad_base = 0                                        # ring index of the VAD's sample 0
         for chunk in chunks:
             if chunk is None:                   # recording closed while muted
@@ -245,12 +271,26 @@ class Listener:
                 continue
             self.last_audio = time.monotonic()
             if self.muted or self.hold():       # not listening now: no VAD, no transcription (CPU)
+                if self.stop_only():            # ...except a check for "<name>, stop" now and then
+                    stop_buf = (stop_buf + [chunk])[-max(1, int(self.stop_window / dt)):]
+                    stop_since += dt
+                    if stop_since >= self.stop_every:
+                        stop_since = 0.0
+                        win = np.concatenate(stop_buf)
+                        if float(np.sqrt(np.mean(win**2))) >= self.cfg.min_rms:
+                            try:
+                                self._stop_q.put_nowait(win)
+                            except queue.Full:
+                                pass            # previous check still decoding
+                else:
+                    stop_buf, stop_since = [], 0.0
                 self.level = 0.0
                 self.vad.reset()
                 fed, in_speech, preroll, vad_base = 0, False, [], 0
                 phrase_peak, quiet_s = -120.0, 0.0
                 held = (held + [chunk])[-held_n:]
                 continue
+            stop_buf, stop_since = [], 0.0
             if held:                            # just unmuted: the held audio goes first
                 lead = np.concatenate(held)
                 ring[: len(lead)] = lead

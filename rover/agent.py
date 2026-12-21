@@ -672,10 +672,8 @@ class Agent:
             #              front of the robot want the point, not a speech: one sentence, two at most
             lengths = dict(
                 offline="",
-                len_normal="Get straight to the point: answer in one sentence, two only when the question really "
-                           "needs it. No preamble, no repeating the question, no filler. Say more only when asked "
-                           "for a story or for detail, and even then stay under half a minute of talking, because "
-                           "people are standing in front of you listening. Flowing sentences, never lists.",
+                len_normal="Answer in exactly ONE short sentence, under 20 words, always, even when asked for a "
+                           "story or detail. No preamble, no repeating the question, no filler, never lists.",
                 counter="Answer their last point head on with your single strongest counter-argument.",
                 len_debate=f"Exactly ONE short sentence per turn, at most {config.ROBOT_DEBATE_WORDS} words: your "
                            f"single sharpest point, so the person gets to answer back quickly.",
@@ -717,6 +715,19 @@ class Agent:
             return False
         return sum(w in known for w in words) / len(words) >= 0.7
 
+    def hear_stop_only(self, text):
+        """From the mic while the robot talks or thinks: act only on "<name>, stop".
+        Returns True when it stopped something."""
+        if not RE_WAKE_STOP.search(text or ""):
+            return False
+        if RE_WAKE_STOP.search(self.speaker.recent_text(5)):
+            return False                    # the robot itself just said "<name>, stop"
+        if self.robot_debate.active and self._is_peer_speech(text):
+            return False                    # the other robot saying it in its debate turn
+        self.log(f"[stop while talking] {text}")
+        self.hear(text)
+        return True
+
     def hear(self, text):
         """Called by the listener thread for every transcript. A transcript marked .tail is only
         the last few seconds of a long phrase (heard while busy): it can only stop things."""
@@ -729,7 +740,7 @@ class Agent:
         if RE_FILLER.match(text) and self._setup is None:
             st.log_heard(text, "ignored: filler word", "ignored")
             return
-        if self._is_self_echo(text):
+        if not getattr(text, "stop_only", False) and self._is_self_echo(text):
             self.log(f"[echo ignored] {text}")
             st.log_heard(text, "ignored: my own echo", "ignored")
             return
@@ -1379,7 +1390,7 @@ class Agent:
                     # sentence once long enough.
                     if spoken and not hold and (
                             turn_complete(spoken, min_w) if deb else
-                            long_enough(spoken, config.CLOUD_CHAT_MAX_WORDS) if self.cloud else
+                            reply_complete(spoken, min_w, config.CLOUD_CHAT_MAX_WORDS, max_sentences=1) if self.cloud else
                             reply_complete(spoken, min_w, NORMAL_MAX_WORDS)):
                         self._say_all(unsaid)
                         self.llm.cancel()         # one or two short sentences

@@ -143,16 +143,16 @@ AI_GATEWAY_URL = "https://ai-gateway.vercel.sh"
 AI_GATEWAY_ORDER = ["anthropic", "bedrock"]   # which providers behind the gateway to try first
 ANTHROPIC_API_KEY = None
 # Anthropic model IDs (the gateway's "anthropic/claude-haiku-5.5" form is made from these)
-CLAUDE_MODEL_CHAT = "claude-haiku-5-5"     # chat + driving tools: the fastest to its first word
+CLAUDE_MODEL_CHAT = "claude-sonnet-5-5"    # chat + driving tools (2026-12-21: Sonnet, follows the one-sentence rule better than Haiku)
 CLAUDE_MODEL_DEBATE = "claude-sonnet-5-5"  # debating a person / the other robot: stronger arguments
 CLAUDE_EFFORT = "low"                      # low = shortest wait; "medium"/"high" = more careful
 CLAUDE_THINKING_OFF = True                 # no hidden reasoning before the first word (where allowed)
 CLAUDE_MAX_TOKENS = 1024                   # safety cap per reply (~700 words); the word limits below end it first
 # How long the cloud brain talks in normal chat. The prompt asks for one to-the-point sentence (two at
 # most); this stops the voice at the first sentence end past the limit, so a chatty answer can't run on.
-CLOUD_CHAT_MAX_WORDS = 60                  # normal chat (a story or detail on request can reach this)
+CLOUD_CHAT_MAX_WORDS = 25                  # normal chat: the voice stops at the FIRST sentence end (hard cap)
 # (Debate turns, cloud or local, are one short sentence: see DEBATE_TURN_MAX_WORDS below.)
-CLAUDE_HISTORY_TURNS = 20                  # exchanges kept in context on the cloud brain
+CLAUDE_HISTORY_TURNS = 8                   # exchanges kept in context on the cloud brain
 CLAUDE_TIMEOUT_S = 30
 CLAUDE_CONNECT_TIMEOUT_S = 4
 CLAUDE_KEEPALIVE_S = 20                    # re-open the HTTPS connection when you start talking after this long
@@ -236,6 +236,9 @@ PEER_TALKING_HOLD_S = 7.0            # and it ignores its mic this long after ea
 # thinking is dropped (except "stop"). There is no talking over the robot.
 PARTIAL_EVERY_S = 0.8                # live transcript refresh while you speak
 STT_THREADS = 3                      # Parakeet threads: 3 is fastest on a Pi 5 (4 is no faster, and fights the LLM)
+STOP_WHILE_TALKING = True            # "Lyra, stop" (name + stop) works while the robot talks or thinks
+STOP_CHECK_EVERY_S = 0.8             # how often the last few seconds are checked for it (CPU vs. reaction time)
+STOP_CHECK_WINDOW_S = 2.5            # how much audio each check looks at
 BUSY_MAX_PHRASE_S = 3.0              # while thinking/debating, skip phrases longer than this (only "stop" matters)
 SAVE_UTTERANCES = True               # keep the last 30 heard phrases in logs/utterances/ (debugging STT)
 

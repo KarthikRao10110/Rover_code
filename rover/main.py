@@ -185,6 +185,11 @@ def main():
             # While thinking or in a robot debate, only short phrases ("stop", "stop the debate")
             # are worth transcribing: everything longer is ignored anyway, and transcribing it
             # steals CPU from the LLM (background chatter halved its speed).
+            # ...but "Lyra, stop" still works while it talks or thinks (USB mic only: a Bluetooth
+            # speaker's own mic is closed while it plays)
+            listener.stop_only = lambda: config.STOP_WHILE_TALKING
+            listener.stop_every, listener.stop_window = config.STOP_CHECK_EVERY_S, config.STOP_CHECK_WINDOW_S
+            listener.on_stop_text = agent.hear_stop_only
             listener.max_phrase_s = lambda: (config.BUSY_MAX_PHRASE_S
                                              if agent.robot_debate.active or agent.busy() else None)
 
